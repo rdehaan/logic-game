@@ -39,6 +39,7 @@ const PRECACHE = [
   'js/mode-gringo.js',
   'js/analysis.js',
   'js/asp.js',
+  'js/debug-tab.js',
   'js/editors.js',
   'js/editor-help.js',
   'js/engine.js',

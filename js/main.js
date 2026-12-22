@@ -5,9 +5,9 @@
 import clingo from '../vendor/clingo-wasm/index.web.js';
 import { create_solver } from './solver.js';
 import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, test_strategy, replay_rng } from './engine.js';
-import { Editors, make_example_editors, make_output_editor } from './editors.js';
-import { facts_to_answer_set, answer_set_to_fact_lines } from './asp.js';
-import { show_grid, clear_grid, display_win, display_lose, cell_of_atom, board_size, highlight_cells, on_cell_hover } from './grid-visual.js';
+import { Editors, make_example_editors } from './editors.js';
+import { create_debug_tab } from './debug-tab.js';
+import { show_grid, clear_grid, display_win, display_lose } from './grid-visual.js';
 import { full_view } from './grading.js';
 import { GraderTab } from './grader.js';
 import { board_problems, move_hint } from './hints.js';
@@ -71,290 +71,13 @@ function set_engine_status(text, is_error = false) {
   engine_status.classList.toggle('error', is_error);
 }
 
-// ---- Game output -------------------------------------------------------------
-//
-// The reports of the steps of the last game. The Debug tab shows one step at a
-// time (the step of the board that is shown): the facts that went into and
-// came out of each program, in a locked editor each.
+// ---- The Debug tab --------------------------------------------------------------
 
-let step_reports = new Map();     // step -> report
-let output_messages = [];         // the other messages (verdicts, problems), newest first
-
-function clear_game_output() {
-  step_reports = new Map();
-  output_messages = [];
-  update_debug_view();
-}
-
-function add_to_game_output(text, step = null) {
-  if (step == null) output_messages.unshift(text);
-  else step_reports.set(step, text);
-  update_debug_view();
-}
-
-// The whole game output as text, newest first (for the tests, and the console).
-function game_output_text() {
-  const steps = [...step_reports.entries()].sort((a, b) => b[0] - a[0]).map(([, text]) => text + '\n');
-  return [...output_messages.map((m) => m + '\n'), ...steps].join('');
-}
-
-// The parts of the report of a step: [{ label, facts }] for the facts that
-// went into or came out of a program ('- Player input:' and the facts on the
-// next line), and [{ text }] for the other lines (problems, times).
-function report_parts(report) {
-  const parts = [];
-  let current = null;
-  for (const line of report.replace(/^## STEP \d+ ##\n/, '').split('\n')) {
-    const label = /^- ([^:]+):$/.exec(line);
-    if (label) {
-      current = { label: label[1], facts: '' };
-      parts.push(current);
-    } else if (line.startsWith('- ')) {
-      current = { text: line.slice(2) };
-      parts.push(current);
-    } else if (current && current.text != null && line.trim()) {
-      current.text += '\n' + line;
-    } else if (current && current.facts != null && line.trim()) {
-      current.facts += line + ' ';
-    }
-  }
-  return parts;
-}
-
-const AceRange = ace.require('ace/range').Range;
-let debug_editors = [];      // the editors that the Debug tab shows now
-let debug_shown = null;      // the report (or text) that the Debug tab shows
-
-// The editors for the facts are made once, and used again for every step (with
-// other text): making an editor takes much longer (it measures itself, which
-// makes the browser lay out the page).
-const debug_editor_pool = [];
-
-function debug_editor(k) {
-  if (!debug_editor_pool[k]) {
-    const editor = make_output_editor(document.createElement('div'), '');
-    editor.fact_atoms = [];
-    editor.linked_markers = [];
-    editor.step_markers = [];
-    editor.step_gutter_rows = [];
-    link_facts_to_board(editor);
-    debug_editor_pool[k] = editor;
-  }
-  return debug_editor_pool[k];
-}
-
-// Put facts into an editor of the pool; `is_new(atom)` says which ones to mark as new.
-function show_facts(editor, atoms, is_new) {
-  const session = editor.session;
-  for (const id of [...editor.step_markers, ...editor.linked_markers]) session.removeMarker(id);
-  for (const row of editor.step_gutter_rows) session.removeGutterDecoration(row, 'fact-new-gutter');
-  editor.step_markers = [];
-  editor.step_gutter_rows = [];
-  editor.linked_markers = [];
-  editor.fact_atoms = atoms;
-  session.setValue(answer_set_to_fact_lines(atoms));      // (also forgets the undo history)
-  if (!is_new) return;
-  atoms.forEach((atom, row) => {
-    if (!is_new(atom)) return;
-    editor.step_markers.push(session.addMarker(new AceRange(row, 0, row, 1), 'fact-new', 'fullLine'));
-    session.addGutterDecoration(row, 'fact-new-gutter');
-    editor.step_gutter_rows.push(row);
-  });
-}
-
-// Facts and the board: hovering over a fact in the Debug tab highlights its
-// cell on the board, and hovering over a cell highlights the facts about it
-// (only while the Debug tab is open: elsewhere the highlights would only confuse).
-function link_facts_to_board(editor) {
-  const cell_at = (row) => {
-    const size = board_size();
-    const atom = editor.fact_atoms[row];
-    return size && atom ? cell_of_atom(atom, size.width, size.height) : null;
-  };
-  editor.container.addEventListener('mousemove', (e) => {
-    const { row } = editor.renderer.screenToTextCoordinates(e.clientX, e.clientY);
-    link_cell(cell_at(row));
-  });
-  editor.container.addEventListener('mouseleave', () => link_cell(null));
-}
-
-// Highlight a cell (an index, or null for none) and the facts about it.
-let linked_cell = null;
-function link_cell(cell) {
-  if (cell === linked_cell) {
-    highlight_cells(cell == null ? [] : [cell]);      // (the board may have been drawn again)
-    return;
-  }
-  linked_cell = cell;
-  const size = board_size();
-  for (const editor of debug_editors) {
-    for (const id of editor.linked_markers) editor.session.removeMarker(id);
-    editor.linked_markers = [];
-    if (cell == null || !size) continue;
-    editor.fact_atoms.forEach((atom, row) => {
-      if (cell_of_atom(atom, size.width, size.height) === cell) {
-        editor.linked_markers.push(editor.session.addMarker(new AceRange(row, 0, row, 1), 'fact-linked', 'fullLine'));
-      }
-    });
-  }
-  highlight_cells(cell == null ? [] : [cell]);
-}
-on_cell_hover((cell) => link_cell($('tab5').checked ? cell : null));
-
-// Keep the height of `elem` while its contents are made again, until the new
-// editors in it have been drawn (they get their height when they are drawn, in
-// a next frame): else the page is shorter for a moment, and the browser scrolls
-// up (e.g. at every step). Returns the function to call with those editors.
-function keep_height(elem) {
-  elem.style.minHeight = elem.offsetHeight + 'px';
-  const n = (elem.keep_height_count = (elem.keep_height_count || 0) + 1);
-  const release = () => {
-    if (elem.keep_height_count === n) elem.style.minHeight = '';
-  };
-  return (editors) => {
-    let waiting = editors.length;
-    setTimeout(release, 2000);      // (in case one is never drawn)
-    if (!waiting) requestAnimationFrame(release);
-    for (const editor of editors) {
-      const drawn = () => {
-        editor.renderer.off('afterRender', drawn);
-        if (--waiting === 0) requestAnimationFrame(release);
-      };
-      editor.renderer.on('afterRender', drawn);
-    }
-  };
-}
-
-// Show a report in the Debug tab: a locked editor for each program's facts
-// (one fact per line), and the other lines as text. With the report of the
-// step before (`previous`), the facts that are new are marked, and the ones
-// that are gone are listed under the editor.
-function show_debug_step(report, text = '', previous = null) {
-  const only = Boolean(previous && options.only_changes);
-  const key = report != null ? (only ? '\u0001' : '') + report : '\0' + text;
-  if (key === debug_shown) return;
-  debug_shown = key;
-  debug_editors = [];
-  linked_cell = null;
-  const elem = $('debug-step');
-  const drawn = keep_height(elem);
-  elem.replaceChildren();
-  if (report == null) {
-    const p = document.createElement('p');
-    p.className = 'debug-text';
-    p.textContent = text;
-    elem.append(p);
-    drawn([]);
-    return;
-  }
-  const before = new Map();
-  if (previous) {
-    for (const part of report_parts(previous)) if (part.facts != null) before.set(part.label, facts_to_answer_set(part.facts));
-    const legend = document.createElement('p');
-    legend.className = 'debug-legend';
-    legend.innerHTML = only
-      ? 'Only what changed since the step before: <span class="fact-new-sample">new facts</span>, and facts that are gone (listed under each part).'
-      : 'Compared with the step before: <span class="fact-new-sample">new facts</span> are marked, and facts that are gone are listed under each part.';
-    elem.append(legend);
-  }
-  for (const part of report_parts(report)) {
-    if (part.text != null) {
-      const p = document.createElement('p');
-      p.className = 'debug-text';
-      p.textContent = part.text;
-      elem.append(p);
-      continue;
-    }
-    const h = document.createElement('h3');
-    h.className = 'debug-program';
-    h.textContent = part.label;
-    elem.append(h);
-    const all = facts_to_answer_set(part.facts);
-    const old = before.get(part.label);
-    // (only what changed: the new facts, and how many did not change)
-    const was_all = new Set(old || []);
-    const atoms = only ? all.filter((atom) => !was_all.has(atom)) : all;
-    const unchanged = all.length - atoms.length;
-    if (!atoms.length) {
-      const p = document.createElement('p');
-      p.className = 'debug-empty';
-      p.textContent = !all.length ? '(nothing)' : `(no changes: ${unchanged} fact${unchanged > 1 ? 's' : ''} as in the step before)`;
-      elem.append(p);
-    } else {
-      const editor = debug_editor(debug_editors.length);
-      debug_editors.push(editor);
-      show_facts(editor, atoms, old ? (atom) => !was_all.has(atom) : null);
-      elem.append(editor.container);
-      if (only && unchanged) {
-        const p = document.createElement('p');
-        p.className = 'debug-unchanged';
-        p.textContent = `\u22EF ${unchanged} unchanged fact${unchanged > 1 ? 's' : ''} not shown`;
-        elem.append(p);
-      }
-    }
-    if (old) {
-      const now = new Set(all);
-      const gone = old.filter((atom) => !now.has(atom));
-      if (gone.length) {
-        const p = document.createElement('p');
-        p.className = 'debug-gone';
-        p.append('Gone since the step before: ');
-        gone.forEach((atom, i) => {
-          if (i) p.append(' ');
-          const del = document.createElement('del');
-          del.textContent = atom + '.';
-          p.append(del);
-        });
-        elem.append(p);
-      }
-    }
-  }
-  // (a new editor does not know its size yet; the others are as wide as before)
-  for (const editor of debug_editors) {
-    if (!editor.sized) editor.resize();
-    editor.sized = true;
-  }
-  drawn(debug_editors);
-}
-
-// The Debug tab: the messages, and the report of the step of the board that is shown.
-function update_debug_view() {
-  // (only while the Debug tab is open: it is brought up to date when it is opened)
-  if (!$('tab5').checked) return;
-  $('debug-messages').textContent = output_messages.join('\n').trim();
-  $('debug-messages').hidden = output_messages.length === 0;
-  const snap = snapshots[shown_snapshot];
-  const report = snap ? step_reports.get(snap.time + 1) : null;
-  if (!snapshots.length) {
-    $('debug-step-label').textContent = '';
-    show_debug_step(null, output_messages.length ? '' : 'Play a game (or use Step) to see here what happens in each step.');
-  } else if (!snap) {
-    $('debug-step-label').textContent = '';
-    show_debug_step(null, 'The game is being played…');
-  } else if (report) {
-    // (the times are those of the board: the step at time t starts from the board of time t)
-    const end = shown_snapshot === snapshots.length - 1 && final_verdict;
-    $('debug-step-label').textContent = end
-      ? `Time ${snap.time} (as on the board): what the player saw, and the end of the game (${final_verdict.toUpperCase()}).`
-      : `Time ${snap.time} (as on the board): what the player saw, and the move it decided on (which leads to time ${snap.time + 1}).`;
-    show_debug_step(report, '', step_reports.get(snap.time) || null);
-  } else {
-    $('debug-step-label').textContent = `Time ${snap.time}: the end of the game.`;
-    show_debug_step(null, shown_snapshot === snapshots.length - 1 && final_verdict ? (output_messages[0] || '') : 'This step has not been played yet.');
-  }
-  // The slider of the Debug tab follows the one under the board
-  const slider = $('debug-timeline');
-  slider.max = $('timeline').max;
-  slider.value = $('timeline').value;
-  slider.disabled = $('timeline').disabled;
-  $('debug-prev').disabled = $('timeline-prev').disabled;
-  $('debug-next').disabled = $('timeline-next').disabled;
-  $('debug-steps').classList.toggle('empty', snapshots.length === 0);
-}
-
-$('debug-timeline').addEventListener('input', () => show_snapshot(Number($('debug-timeline').value) - 1));
-$('debug-prev').addEventListener('click', () => show_snapshot(shown_snapshot - 1));
-$('debug-next').addEventListener('click', () => show_snapshot(shown_snapshot + 1));
+const debug_tab = create_debug_tab({
+  timeline: () => ({ snapshots, shown: shown_snapshot, verdict: final_verdict }),
+  show_snapshot,
+  only_changes: () => options.only_changes,
+});
 
 // ---- States of the game engine -------------------------------------------------
 
@@ -684,7 +407,7 @@ async function do_generate() {
   set_level_basis('generated');
   if (level.problem) {
     editors.show_run_problems([level.problem]);
-    add_to_game_output('Level generation: ' + level.problem.text + '\n  (no level generated)\n');
+    debug_tab.add('Level generation: ' + level.problem.text + '\n  (no level generated)\n');
     board_notice = 'No level was generated: ' + level.problem.text.split('\n')[0] + ' (see the Debug tab).';
   }
   await update_interface();
@@ -729,7 +452,7 @@ function show_snapshot(index) {
   shown_snapshot = index;
   const snap = snapshots[index];
   draw_board(board_view(snap), index > 0 ? board_view(snapshots[index - 1]) : null);
-  if (linked_cell != null) highlight_cells([linked_cell]);
+  debug_tab.highlight();
   if (index === snapshots.length - 1 && final_verdict) {
     if (final_verdict === 'win') display_win(); else display_lose();
   }
@@ -758,7 +481,7 @@ function update_timeline() {
     $('timeline-label').textContent = '';
   }
   show_move_note(snap);
-  update_debug_view();
+  debug_tab.update();
 }
 
 // Under the timeline: why the player made no move (or several) at the time shown,
@@ -835,7 +558,7 @@ async function do_play({ one_step = false } = {}) {
 // reported as problems): end the game, so that every button works again, and say so.
 function game_failed(error) {
   console.error(error);
-  add_to_game_output(`The game was stopped by an error in the page: ${error && error.message ? error.message : error}\n`);
+  debug_tab.add(`The game was stopped by an error in the page: ${error && error.message ? error.message : error}\n`);
   end_playing({ stopped: true });
   board_notice = 'The game was stopped by an error in the page (see the game output in the Debug tab).';
   update_interface();
@@ -850,7 +573,7 @@ async function play_game(one_step) {
   if (start_game) board_notice = '';
   state.go('playing', { one_step });
   if (start_game) {
-    clear_game_output();
+    debug_tab.clear();
     clear_snapshots();
     editors.clear_run_problems();
     const verbose_checkbox = $('verbose');
@@ -860,8 +583,8 @@ async function play_game(one_step) {
     const start = await session.start();
     editors.show_run_problems(start.problems);
     if (session.verdict) {
-      if (start.report) add_to_game_output(start.report);
-      add_to_game_output(start.message + problems_tip());
+      if (start.report) debug_tab.add(start.report);
+      debug_tab.add(start.message + problems_tip());
       display_lose();
       end_playing({ stopped: state.is('stopping') });
       return;
@@ -909,10 +632,10 @@ async function play_loop() {
     snapshots.at(-1).player_problem = (step.problems || []).find((p) => p && p.program === 'Player strategy') || null;
     editors.show_run_problems(step.problems);
     if (state.is('stopping')) continue;
-    if (step.report) add_to_game_output(step.report, session.time_step);
+    if (step.report) debug_tab.add(step.report, session.time_step);
     if (step.verdict) {
       final_verdict = step.verdict;
-      add_to_game_output(step.verdict === 'win' ? step.message : step.message + problems_tip());
+      debug_tab.add(step.verdict === 'win' ? step.message : step.message + problems_tip());
       end_playing();
       show_snapshot(end_snapshot());
       return;
@@ -942,7 +665,7 @@ function do_stop() {
 }
 
 function reset_debugging() {
-  clear_game_output();
+  debug_tab.clear();
   clear_snapshots();
   run_basis = null;
 }
@@ -1473,7 +1196,7 @@ function save(filename, data, type = 'application/json') {
 
 // Refreshing after changing tabs
 function change_tabs() {
-  if ($('tab5').checked) update_debug_view(); else link_cell(null);
+  if ($('tab5').checked) debug_tab.update(); else debug_tab.link_cell(null);
   show_open_tab();
   editors.resize();
   upload_status.innerText = '';
@@ -1953,7 +1676,7 @@ function apply_options() {
     document.body.classList.toggle('side-by-side', Boolean(options.side_by_side));
     // (the editors do not notice by themselves that they changed width)
     editors.resize();
-    for (const editor of debug_editors) editor.resize();
+    debug_tab.resize();
   }
   $('visual-container').classList.toggle('hide-changes', !options.mark_changes);
   $('mark-changes').checked = options.mark_changes;
@@ -1979,7 +1702,7 @@ function apply_options() {
     if (input.type === 'checkbox') input.checked = Boolean(options[input.dataset.option]);
     else if (document.activeElement !== input) input.value = String(options[input.dataset.option]);
   }
-  update_debug_view();
+  debug_tab.update();
 }
 
 for (const input of document.querySelectorAll('[data-option]')) {
@@ -2091,4 +1814,4 @@ window.addEventListener('hashchange', async () => {
 });
 
 // (for debugging in the browser console)
-window.logic_game = { solver, editors, clingo, work, versions, versions_tab, tutorial, grader, grading_tutorial, game_output: game_output_text };
+window.logic_game = { solver, editors, clingo, work, versions, versions_tab, tutorial, grader, grading_tutorial, game_output: debug_tab.text };

@@ -41,7 +41,8 @@ shows how long clingo took for each program in each step.
 | `favicon.svg` | The icon of the page: the player and the flag (Font Awesome icons, CC BY 4.0) |
 | `docs/instructions.html`, `docs/internals.html`, `docs/modals.html` | The texts of the Instructions and Internals tabs, and the info pop-ups (loaded into the page) |
 | `css/main.css`, `css/visual.css` | The look of the page, and of the board |
-| `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the board shows, the Debug tab, options, loading and saving games, game folders, and wiring up the other modules |
+| `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the board shows, options, loading and saving games, game folders, and wiring up the other modules |
+| `js/debug-tab.js` | The Debug tab: what went into and came out of each program, step by step |
 | `js/game-state.js` | What the page is doing (nothing, generating, testing, playing, paused, ...), and what can follow what (no DOM) |
 | `js/updates.js` | The notice that there is a new version of the site |
 | `js/theme.js` | Light or dark: the choice of the theme button at the top, set on the page before it is shown (a plain script, not a module) |
