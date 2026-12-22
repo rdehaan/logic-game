@@ -498,3 +498,40 @@ test('an error in the page during a game ends the game, and every button works a
   await wait_for_verdict(page);
   assert.match(await game_output(page), /^WIN!/);
 });
+
+// A strategy that keeps clingo busy for much longer than the tests wait.
+const ENDLESS = 'n(0). n(X+1) :- n(X).';
+
+test('Pause and then Stop, while clingo is busy with a step: the game ends without errors', async (t) => {
+  const page = await open(t, '?file=flag1-with-solutions&timeout=60');
+  if (!page) return;
+  await set_program(page, 'player_move_program', ENDLESS);
+  await page.click('#play-button');
+  await page.waitForFunction(() => document.getElementById('timeline-label').textContent.startsWith('Time 0'));
+  await page.click('#pause-button');
+  // The step goes on, so the game is not paused yet: it can only be stopped
+  assert.equal(await page.isDisabled('#pause-button'), true);
+  assert.equal(await page.isDisabled('#play-button'), true);
+  assert.equal(await page.isDisabled('#step-button'), true);
+  await page.click('#stop-button');
+  await page.waitForFunction(() => document.getElementById('stop-button').disabled, null, { timeout: 10000 });
+  await page.waitForTimeout(300);
+  assert.deepEqual(page.errors, []);
+  assert.equal(await page.isDisabled('#play-button'), false);
+  assert.doesNotMatch(await page.textContent('#board-status'), /Playing|error/);
+});
+
+test('Pause right after Play pauses at the start of the game', async (t) => {
+  const page = await open(t, '?file=flag1-with-solutions');
+  if (!page) return;
+  await page.evaluate(() => {
+    document.getElementById('play-button').click();
+    document.getElementById('pause-button').click();
+  });
+  await page.waitForFunction(() => /^Paused at time 0/.test(document.getElementById('board-status').textContent));
+  assert.match(await page.textContent('#play-button'), /Resume/);
+  await page.click('#play-button');
+  await wait_for_verdict(page);
+  assert.match(await game_output(page), /^WIN!/);
+  assert.deepEqual(page.errors, []);
+});

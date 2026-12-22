@@ -42,6 +42,7 @@ shows how long clingo took for each program in each step.
 | `docs/instructions.html`, `docs/internals.html`, `docs/modals.html` | The texts of the Instructions and Internals tabs, and the info pop-ups (loaded into the page) |
 | `css/main.css`, `css/visual.css` | The look of the page, and of the board |
 | `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the board shows, the Debug tab, options, loading and saving games, game folders, and wiring up the other modules |
+| `js/game-state.js` | What the page is doing (nothing, generating, testing, playing, paused, ...), and what can follow what (no DOM) |
 | `js/theme.js` | Light or dark: the choice of the theme button at the top, set on the page before it is shown (a plain script, not a module) |
 | `js/engine.js` | The game engine: how the programs are run and connected (no DOM) |
 | `js/solver.js` | Calls clingo-wasm: time limit, stopping, reading results and errors (no DOM) |
@@ -394,6 +395,7 @@ environment variable `CI` is set) a missing browser is an error instead.
 
 The tests (in `test/`, run with Node's built-in test runner) check:
 - `asp.test.mjs`: the text helpers and the board (no clingo needed);
+- `game-state.test.mjs`: the states of the page, and what can follow what (no clingo needed);
 - `hints.test.mjs`: the analysis of programs and the warnings about special predicates
   (no clingo needed); the example games get no warnings;
 - `storage.test.mjs`: share links (every example survives the round trip) and saved work;
@@ -474,7 +476,7 @@ Grading tab read `examples/` by themselves.
 
 ### Notes for contributors
 
-- Modules that the Node tests import (`engine.js`, `asp.js`, `analysis.js`, `hints.js`,
+- Modules that the Node tests import (`engine.js`, `game-state.js`, `asp.js`, `analysis.js`, `hints.js`,
   `storage.js`, `versions.js`, `folder.js`, `grading.js`, `submissions.js`, `feedback.js`,
   `pdf.js`, `text-board.js`, `solver.js`, and the command-line version) must not use the DOM
   (`document`, `window`, ...): the table at the top says which ones (*no DOM*).

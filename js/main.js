@@ -11,6 +11,7 @@ import { show_grid, clear_grid, display_win, display_lose, cell_of_atom, board_s
 import { full_view } from './grading.js';
 import { GraderTab } from './grader.js';
 import { board_problems, move_hint } from './hints.js';
+import { GameState } from './game-state.js';
 import { WorkStore, encode_game, decode_game, game_id, same_game } from './storage.js';
 import { VersionStore, read_file, file_stem } from './versions.js';
 import { VersionsTab } from './versions-tab.js';
@@ -358,17 +359,13 @@ $('debug-next').addEventListener('click', () => show_snapshot(shown_snapshot + 1
 
 let speed = Number(speed_selector.value);
 let session = null;            // the game being played
-let playing = false;           // a game is going on (possibly paused)
-let game_paused = false;
-let stop_requested = false;
-let single_step = false;
+// What the page is doing (idle, generating, testing, playing, paused, ...); the
+// buttons follow every change of it
+const state = new GameState(() => update_controls());
 let level_locked = false;      // the game rules are locked (needed to generate a level and to play)
-let generating = false;
 // The seed of the level in the editors, if it is a level from a test (or from a
 // link to one): then Play plays it with the same random numbers as the test did.
 let level_seed = null;
-let testing = false;
-let test_cancelled = false;
 // The last test: the game as it was tested (encoded, for links), and the verdict of each level
 let last_test = null;
 
@@ -407,7 +404,7 @@ function outdated_level_programs() {
 // made (an explicit choice of the player): it counts as made with the current ones.
 // After the level was removed for that reason, this brings it back.
 function keep_level() {
-  if (playing || testing || generating) return;
+  if (!state.idle) return;
   if (removed_level && !editors.value('level_state')) {
     const { level_state, level_settings, source } = removed_level;
     editors.set_value('level_state', level_state);
@@ -443,9 +440,10 @@ function set_label(button, icon, text) {
 // Enable the buttons that can be used now, and say why the others cannot.
 function update_controls() {
   const has_level = Boolean(editors.value('level_state'));
-  const busy = playing && !game_paused;
-  const idle = !playing && !testing && !generating;
-  const why = playing ? 'Not while a game is going on (Stop ends it).' : testing ? 'Not while the strategy is being tested.' : generating ? 'A level is being generated.' : '';
+  const { idle, in_game } = state;
+  const paused = state.is('paused');
+  const testing = state.is('testing', 'canceling');
+  const why = in_game ? 'Not while a game is going on (Stop ends it).' : testing ? 'Not while the strategy is being tested.' : state.is('generating') ? 'A level is being generated.' : '';
 
   // A level made with other level programs than the ones in the editors: it has to be made again
   const outdated = idle ? outdated_level_programs() : [];
@@ -458,24 +456,24 @@ function update_controls() {
   set_button(reset_button, idle && has_level && snapshots.length > 0, why || (has_level ? 'The level is already in its initial state.' : 'There is no level.'));
   if (!reset_button.disabled) reset_button.title = 'Show the level as it was before the game';
 
-  const can_play = has_level && (!playing || game_paused) && !testing && !generating && !outdated.length;
-  set_label(play_button, '⏵', game_paused ? 'Resume' : level_locked ? 'Play' : 'Lock rules and play');
+  const can_play = has_level && (idle || paused) && !outdated.length;
+  set_label(play_button, '⏵', paused ? 'Resume' : level_locked ? 'Play' : 'Lock rules and play');
   set_button(play_button, can_play, !has_level ? 'There is no level: generate one first.' : why || outdated_why);
   set_button(step_button, can_play, !has_level ? 'There is no level: generate one first.' : why || outdated_why);
   if (can_play) step_button.title = 'Play one step, then pause (Space)';
-  if (can_play) play_button.title = (game_paused ? 'Go on with the game' : 'Play') + ' (Ctrl+Enter)';
-  set_button(pause_button, busy && !single_step, 'There is no game going on.');
+  if (can_play) play_button.title = (paused ? 'Go on with the game' : 'Play') + ' (Ctrl+Enter)';
+  set_button(pause_button, state.is('playing') && !state.one_step, 'There is no game going on.');
   if (!pause_button.disabled) pause_button.title = 'Pause (Space)';
-  set_button(stop_button, playing, 'There is no game going on.');
+  set_button(stop_button, in_game, 'There is no game going on.');
   const test_button = $('test-button');
-  set_button(test_button, !playing && !testing && !generating, why);
+  set_button(test_button, idle, why);
   test_button.textContent = level_locked ? 'Test' : 'Lock rules and test';
   // (while testing, the progress next to the button says what goes on)
   $('test-why').textContent = test_button.disabled && !testing ? why : '';
 
   // The lock of the game rules
   lock_button.disabled = level_locked;
-  set_button(unlock_button, level_locked && !playing && !testing && !generating, why);
+  set_button(unlock_button, level_locked && idle, why);
   $('rules-lock').classList.toggle('unlocked', !level_locked);
   $('section-game-rules').classList.toggle('rules-unlocked', !level_locked);
   $('rules-lock-text').textContent = level_locked
@@ -484,11 +482,11 @@ function update_controls() {
     : 'The game rules are unlocked: you can change them. Lock them again to generate a level or play.' +
       (outdated.length ? ` The level on the board is out of date (you changed the ${names(outdated)}): locking removes it, so generate a new one.` : '');
   $('visual-container').classList.toggle('outdated', outdated.length > 0);
-  editors.set_read_only(RULE_PROGRAMS, level_locked || playing);
-  editors.set_read_only(['player_move_program'], playing);
+  editors.set_read_only(RULE_PROGRAMS, level_locked || in_game);
+  editors.set_read_only(['player_move_program'], in_game);
   // The level editor too: a game (also a paused one) goes on with the level it started with
-  editors.set_read_only(['level_state', 'level_settings'], playing);
-  set_button($('show-level-button'), !playing, why);
+  editors.set_read_only(['level_state', 'level_settings'], in_game);
+  set_button($('show-level-button'), !in_game, why);
   update_board_status();
 }
 
@@ -499,14 +497,14 @@ function update_board_status() {
   let replay = false;      // (offer to play the level again)
   let keep = false;        // (offer to keep an out-of-date level)
   const has_level = Boolean(editors.value('level_state'));
-  const outdated = !playing && !testing && !generating ? outdated_level_programs() : [];
-  if (generating) {
+  const outdated = state.idle ? outdated_level_programs() : [];
+  if (state.is('generating')) {
     parts.push('Generating a level…');
-  } else if (testing) {
+  } else if (state.is('testing', 'canceling')) {
     parts.push('Testing the strategy on many levels… (see the Strategy tab)');
-  } else if (playing && !game_paused) {
+  } else if (state.running) {
     parts.push('Playing… The programs cannot be changed during a game.');
-  } else if (playing) {
+  } else if (state.is('paused')) {
     parts.push(`Paused at time ${snapshots.length ? snapshots.at(-1).time : 0}. Play goes on, Step plays one step, Stop ends the game.`);
   } else {
     if (board_notice) parts.push(board_notice);
@@ -539,7 +537,7 @@ function update_board_status() {
     }
     if (!level_locked && !outdated.length) parts.push('The game rules are unlocked, so they can be changed: lock them to play.');
   }
-  elem.classList.toggle('attention', !level_locked || outdated.length > 0 || keep || (!playing && changed_since(run_basis).length > 0 && snapshots.length > 0));
+  elem.classList.toggle('attention', !level_locked || outdated.length > 0 || keep || (!state.in_game && changed_since(run_basis).length > 0 && snapshots.length > 0));
   // (the same as before: leave it, so that a button in it keeps the focus)
   const shown = JSON.stringify([parts, keep, replay, has_level]);
   if (elem.dataset.shown === shown) return;
@@ -594,7 +592,7 @@ function rules_changed() {
 }
 
 function unlock_rules() {
-  if (playing || testing) return;
+  if (!state.idle) return;
   level_locked = false;
   update_controls();
 }
@@ -639,7 +637,7 @@ async function update_interface() {
   if (editors.value('level_state')) {
     const preview = new GameSession(solver, editors.game());
     const start = await preview.start();
-    if (my_preview !== preview_counter || playing) return;   // outdated
+    if (my_preview !== preview_counter || state.in_game) return;   // outdated
     editors.show_run_problems(start.problems);
     preview_views = { view: preview.view(), full: full_view(preview.view(), preview.game_state) };
     draw_board(board_view(preview_views));
@@ -665,23 +663,20 @@ function show_edited_level() {
 }
 
 async function do_generate() {
+  if (!state.idle) return;
   lock_rules();
   const for_game = current;
   level_seed = null;
-  generating = true;
   board_notice = '';
-  update_controls();
+  state.go('generating');
   editors.clear_run_problems();
   let level;
   try {
     level = await generate_level(solver, editors.game());
   } finally {
-    generating = false;
+    state.go('idle');
   }
-  if (current !== for_game) {      // (another game was opened in the meantime)
-    update_controls();
-    return;
-  }
+  if (current !== for_game) return;      // (another game was opened in the meantime)
   editors.set_value('level_state', level.level_state);
   editors.set_value('level_settings', level.level_settings);
   reset_debugging();
@@ -744,7 +739,7 @@ function show_snapshot(index) {
 function update_timeline() {
   const box = $('timeline-box');
   box.hidden = snapshots.length === 0;
-  const busy = playing && !game_paused;
+  const busy = state.running;
   const slider = $('timeline');
   slider.max = String(Math.max(1, snapshots.length));
   slider.value = String(shown_snapshot + 1);
@@ -804,45 +799,34 @@ $('timeline-next').addEventListener('click', () => show_snapshot(shown_snapshot 
 // The number of games played until the end, and the last verdict (for the tutorial)
 const results = { games: 0, verdict: null };
 
-function end_playing() {
+// The game is over: won, lost, or stopped (by the player, or by an error in the page).
+function end_playing({ stopped = false } = {}) {
   hide_tutorial_invite();
-  const stopped = stop_requested;
   if (stopped) return_to_time = null;
   results.games++;
   results.verdict = stopped ? 'stopped' : final_verdict || 'lose';
-  single_step = false;
-  playing = false;
   session = null;
-  game_paused = false;
-  stop_requested = false;
+  state.go('idle');
   update_timeline();
   if (stopped) {
     run_basis = null;
     update_interface();
-  } else {
-    update_controls();
   }
 }
 
 // Play one step, then pause (starting a game if there is none).
 async function do_step() {
-  single_step = true;
-  await do_play();
+  await do_play({ one_step: true });
 }
 
-// (true while Play starts or plays a game, until it ends or pauses: Stop asks
-// it to stop; without it, as when paused, Stop ends the game at once)
-let play_running = false;
-
-async function do_play() {
-  play_running = true;
+// Start a game, or go on with a paused one, until it ends or pauses.
+async function do_play({ one_step = false } = {}) {
+  if (!state.idle && !state.is('paused')) return;
   try {
-    await play_game();
+    await play_game(one_step);
   } catch (e) {
-    if (!playing) throw e;
+    if (!state.in_game) throw e;
     game_failed(e);
-  } finally {
-    play_running = false;
   }
 }
 
@@ -851,26 +835,22 @@ async function do_play() {
 function game_failed(error) {
   console.error(error);
   add_to_game_output(`The game was stopped by an error in the page: ${error && error.message ? error.message : error}\n`);
-  stop_requested = true;
-  end_playing();
+  end_playing({ stopped: true });
   board_notice = 'The game was stopped by an error in the page (see the game output in the Debug tab).';
   update_interface();
 }
 
-async function play_game() {
-  if (!level_locked) {
+async function play_game(one_step) {
+  const start_game = state.idle;
+  if (start_game && !level_locked) {
     lock_rules();
-    if (!editors.value('level_state')) {
-      single_step = false;
-      return;
-    }
+    if (!editors.value('level_state')) return;      // (removed: it was out of date)
   }
-  if (!game_paused) {
-    playing = true;
-    board_notice = '';
+  if (start_game) board_notice = '';
+  state.go('playing', { one_step });
+  if (start_game) {
     clear_game_output();
     clear_snapshots();
-    update_controls();
     editors.clear_run_problems();
     const verbose_checkbox = $('verbose');
     const game = editors.game();
@@ -882,13 +862,11 @@ async function play_game() {
       if (start.report) add_to_game_output(start.report);
       add_to_game_output(start.message + problems_tip());
       display_lose();
-      end_playing();
+      end_playing({ stopped: state.is('stopping') });
       return;
     }
     record_snapshot(0, session);
   }
-  game_paused = false;
-  update_controls();
   update_timeline();
   await play_loop();
 }
@@ -912,14 +890,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function play_loop() {
   while (true) {
-    if (stop_requested) {
-      end_playing();
+    if (state.is('stopping')) {
+      end_playing({ stopped: true });
       reset_debugging();
       return;
     }
-    if (game_paused) {
+    if (state.is('pausing')) {
+      state.go('paused');
       show_snapshot(snapshots.length - 1);
-      update_controls();
       return;
     }
     // (at the speed 'Instant', the board is only drawn at the end)
@@ -929,7 +907,7 @@ async function play_loop() {
     snapshots.at(-1).moves = step.verdict ? null : (step.moves || '');
     snapshots.at(-1).player_problem = (step.problems || []).find((p) => p && p.program === 'Player strategy') || null;
     editors.show_run_problems(step.problems);
-    if (stop_requested) continue;
+    if (state.is('stopping')) continue;
     if (step.report) add_to_game_output(step.report, session.time_step);
     if (step.verdict) {
       final_verdict = step.verdict;
@@ -939,29 +917,25 @@ async function play_loop() {
       return;
     }
     record_snapshot(session.time_step, session);
-    if (single_step) {
-      single_step = false;
-      game_paused = true;
-      show_snapshot(snapshots.length - 1);
-      continue;
-    }
+    if (state.one_step) state.go('pausing');
+    if (state.is('pausing')) continue;
     await sleep(Math.max(0, speed));
   }
 }
 
+// Pause after the step that is being played now (see play_loop).
 function do_pause() {
-  game_paused = true;
-  pause_button.disabled = true;
+  if (state.is('playing')) state.go('pausing');
 }
 
 function do_stop() {
-  if (!playing) return;
-  stop_requested = true;
-  if (game_paused || !play_running) {
-    end_playing();
+  if (state.is('paused')) {
+    end_playing({ stopped: true });
     reset_debugging();
-  } else {
-    // Stop clingo if it is busy (e.g. with a program that does not terminate)
+  } else if (state.in_game) {
+    if (!state.is('stopping')) state.go('stopping');
+    // Stop clingo if it is busy (e.g. with a program that does not terminate);
+    // then play_loop ends the game
     solver.abort();
   }
 }
@@ -1412,15 +1386,9 @@ async function share_game() {
 // Before the game in the editors is replaced: stop a game, a test of the
 // strategy, and wait for a level that is being generated.
 async function stop_game_if_playing() {
-  if (playing) {
-    do_stop();
-    while (playing) await sleep(20);
-  }
-  if (testing) {
-    cancel_test();
-    while (testing) await sleep(20);
-  }
-  while (generating) await sleep(20);
+  do_stop();
+  cancel_test();
+  while (!state.idle) await sleep(20);
 }
 
 async function load_game() {
@@ -1578,12 +1546,10 @@ async function copy_text(text, status_elem) {
 }
 
 async function run_test() {
-  if (playing || testing) return;
+  if (!state.idle) return;
   const levels = Math.max(1, Math.min(1000, Number($('test-levels').value) || 20));
   lock_rules();
-  testing = true;
-  test_cancelled = false;
-  update_controls();
+  state.go('testing');
   $('test-cancel').hidden = false;
   $('test-summary').textContent = '';
   $('test-results').replaceChildren();
@@ -1599,7 +1565,7 @@ async function run_test() {
   try {
     await test_strategy(solver, game, {
       levels,
-      cancelled: () => test_cancelled,
+      cancelled: () => state.is('canceling'),
       on_level: (r) => {
         counts[r.verdict] = (counts[r.verdict] || 0) + 1;
         verdicts[r.seed] = r.verdict;
@@ -1609,11 +1575,11 @@ async function run_test() {
       },
     });
   } finally {
-    testing = false;
+    const canceled = state.is('canceling');
+    state.go('idle');
     $('test-cancel').hidden = true;
-    update_controls();
     const n = Object.values(counts).reduce((a, b) => a + b, 0);
-    $('test-progress').textContent = (test_cancelled ? `Canceled after ${n} levels` : `Done`) +
+    $('test-progress').textContent = (canceled ? `Canceled after ${n} levels` : `Done`) +
       ` (${((performance.now() - t0) / 1000).toFixed(1)} seconds).`;
     // Any level of the test can be played again (not only the ones listed)
     if (n > 0) {
@@ -1624,7 +1590,7 @@ async function run_test() {
       $('test-level').hidden = false;
     }
     // The result is kept with this version of the programs (see the Versions tab)
-    if (!test_cancelled && n > 0) {
+    if (!canceled && n > 0) {
       const s = versions_tab.record_test(tested, game, n, counts);
       if (s) $('test-summary').append(' ', test_kept_note(s));
     }
@@ -1694,8 +1660,8 @@ function copy_test_level_link() {
 }
 
 function cancel_test() {
-  if (!testing) return;
-  test_cancelled = true;
+  if (!state.is('testing')) return;
+  state.go('canceling');
   solver.abort();
 }
 
@@ -1782,7 +1748,7 @@ const grader = new GraderTab({
   current: () => current,
   game: () => editors.game(),
   examples: () => EXAMPLES,
-  busy: () => playing || testing || generating,
+  busy: () => !state.idle,
   stop: stop_game_if_playing,
   open_game: async (game, origin, title) => {
     await stop_game_if_playing();
@@ -1906,9 +1872,9 @@ document.addEventListener('keydown', (e) => {
   if (keys_taken(e.target)) return;
   if (e.key === ' ') {
     e.preventDefault();
-    if (playing && !game_paused) do_pause();
+    if (state.is('playing')) do_pause();
     else if (!$('step-button').disabled) do_step();
-  } else if (snapshots.length && !(playing && !game_paused)) {
+  } else if (snapshots.length && !state.running) {
     const to = { ArrowLeft: shown_snapshot - 1, ArrowRight: shown_snapshot + 1, Home: 0, End: snapshots.length - 1 }[e.key];
     if (to == null) return;
     e.preventDefault();

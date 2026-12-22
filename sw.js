@@ -34,6 +34,7 @@ const PRECACHE = [
   'js/editors.js',
   'js/editor-help.js',
   'js/engine.js',
+  'js/game-state.js',
   'js/grid-visual.js',
   'js/hints.js',
   'js/main.js',
