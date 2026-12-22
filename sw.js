@@ -67,6 +67,7 @@ const PRECACHE = [
   'js/submissions.js',
   'js/feedback.js',
   'js/pdf.js',
+  'js/board.js',
   'js/board-image.js',
   'vendor/clingo-wasm/index.web.js',
   'vendor/clingo-wasm/client.js',

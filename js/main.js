@@ -1,17 +1,17 @@
 // The page: the buttons and the lock of the game rules, playing a game step by
-// step (with what the board shows), what the options do, loading and saving games
-// (saved work, share links and files), and the wiring of the parts that have a file
-// of their own (such as the Debug tab, testing a strategy, game folders, the
-// Versions tab, the tutorial and the Grading tab).
+// step, what the options do, loading and saving games (saved work, share links and
+// files), and the wiring of the parts that have a file of their own (such as the
+// board, the Debug tab, testing a strategy, game folders, the Versions tab, the
+// tutorial and the Grading tab).
 import clingo from '../vendor/clingo-wasm/index.web.js';
 import { create_solver } from './solver.js';
 import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, replay_rng } from './engine.js';
 import { Editors, make_example_editors } from './editors.js';
 import { create_debug_tab } from './debug-tab.js';
-import { show_grid, clear_grid, display_win, display_lose } from './grid-visual.js';
-import { full_view } from './grading.js';
+import { display_lose } from './grid-visual.js';
+import { create_board } from './board.js';
 import { GraderTab } from './grader.js';
-import { board_problems, move_hint } from './hints.js';
+import { board_problems } from './hints.js';
 import { GameState } from './game-state.js';
 import { WorkStore, encode_game, decode_game, game_id, same_game } from './storage.js';
 import { load_options, connect_options } from './options.js';
@@ -73,11 +73,21 @@ function set_engine_status(text, is_error = false) {
   engine_status.classList.toggle('error', is_error);
 }
 
-// ---- The Debug tab --------------------------------------------------------------
+// ---- The board, and the Debug tab -------------------------------------------------
+
+const board = create_board({
+  running: () => state.running,
+  show_all: () => Boolean(options.grader && options.full_view),
+  game: () => run_basis,
+  strategy_changed: () => changed_since(run_basis).includes('player_move_program'),
+  go_to_line: (line) => editors.go_to('player_move_program', { line, col: 1 }),
+  drawn: () => debug_tab.highlight(),
+  updated: () => debug_tab.update(),
+});
 
 const debug_tab = create_debug_tab({
-  timeline: () => ({ snapshots, shown: shown_snapshot, verdict: final_verdict }),
-  show_snapshot,
+  timeline: board.timeline,
+  show_snapshot: board.show,
   only_changes: () => options.only_changes,
 });
 
@@ -177,7 +187,7 @@ function update_controls() {
   generate_button.classList.toggle('primary-button', outdated.length > 0 || (idle && !has_level && Boolean(removed_level)));
   if (idle) generate_button.title = level_locked ? 'Make a new level with the level generation program' : 'Lock the game rules (so that they cannot be changed during a game), and make a new level with them';
   set_button(clear_button, idle && has_level, why || 'There is no level.');
-  set_button(reset_button, idle && has_level && snapshots.length > 0, why || (has_level ? 'The level is already in its initial state.' : 'There is no level.'));
+  set_button(reset_button, idle && has_level && board.length > 0, why || (has_level ? 'The level is already in its initial state.' : 'There is no level.'));
   if (!reset_button.disabled) reset_button.title = 'Show the level as it was before the game';
 
   const can_play = has_level && (idle || paused) && !outdated.length;
@@ -229,7 +239,7 @@ function update_board_status() {
   } else if (state.running) {
     parts.push('Playing… The programs cannot be changed during a game.');
   } else if (state.is('paused')) {
-    parts.push(`Paused at time ${snapshots.length ? snapshots.at(-1).time : 0}. Play goes on, Step plays one step, Stop ends the game.`);
+    parts.push(`Paused at time ${board.last_time}. Play goes on, Step plays one step, Stop ends the game.`);
   } else {
     if (board_notice) parts.push(board_notice);
     if (!has_level) {
@@ -240,9 +250,9 @@ function update_board_status() {
         'so it may not be a level that the new version would make. Generate a new level. ' +
         '(Locking the rules removes this level, unless you choose to keep it.)');
       keep = true;
-    } else if (snapshots.length && run_basis) {
-      const t = snapshots.at(-1).time;
-      const verdict = final_verdict ? final_verdict.toUpperCase() : 'stopped';
+    } else if (board.length && run_basis) {
+      const t = board.last_time;
+      const verdict = board.verdict ? board.verdict.toUpperCase() : 'stopped';
       let text = `The board shows the last game (${verdict} at time ${t}).`;
       const changed = changed_since(run_basis);
       if (changed.length) {
@@ -261,7 +271,7 @@ function update_board_status() {
     }
     if (!level_locked && !outdated.length) parts.push('The game rules are unlocked, so they can be changed: lock them to play.');
   }
-  elem.classList.toggle('attention', !level_locked || outdated.length > 0 || keep || (!state.in_game && changed_since(run_basis).length > 0 && snapshots.length > 0));
+  elem.classList.toggle('attention', !level_locked || outdated.length > 0 || keep || (!state.in_game && changed_since(run_basis).length > 0 && board.length > 0));
   // (the same as before: leave it, so that a button in it keeps the focus)
   const shown = JSON.stringify([parts, keep, replay, has_level]);
   if (elem.dataset.shown === shown) return;
@@ -307,10 +317,10 @@ function rules_changed() {
     clear_level();
     removed_level = removed;
     board_notice = 'The level was removed: it was made with another version of the auxiliary or level generation program. Generate a new level.';
-  } else if (snapshots.length && run_basis && RULE_PROGRAMS.some((k) => run_basis[k] !== editors.value(k))) {
+  } else if (board.length && run_basis && RULE_PROGRAMS.some((k) => run_basis[k] !== editors.value(k))) {
     reset_debugging();
     update_interface();
-  } else if (editors.value('level_state') && !snapshots.length) {
+  } else if (editors.value('level_state') && !board.length) {
     update_interface();      // (e.g. the visibility program changed)
   }
 }
@@ -335,24 +345,6 @@ function clear_level() {
   update_interface();
 }
 
-// What the board shows: what the player sees (`view`), and with everything on
-// it (`full`: also what the player does not see, for the grader).
-let preview_views = null;      // (the start of the level, when no game was played)
-let drawn_facts = null;        // the facts of the board as it is drawn now
-
-const board_view = (views) => (views ? (options.grader && options.full_view ? views.full : views.view) : null);
-
-function draw_board(facts, previous = null) {
-  drawn_facts = facts;
-  show_grid(facts, previous);
-}
-
-// Draw the board again (after "Show everything on the board" was switched).
-function redraw_board() {
-  if (snapshots[shown_snapshot]) show_snapshot(shown_snapshot);
-  else if (preview_views && !snapshots.length) draw_board(board_view(preview_views));
-}
-
 // Show the level in its initial state.
 let preview_counter = 0;
 async function update_interface() {
@@ -363,17 +355,14 @@ async function update_interface() {
     const start = await preview.start();
     if (my_preview !== preview_counter || state.in_game) return;   // outdated
     editors.show_run_problems(start.problems);
-    preview_views = { view: preview.view(), full: full_view(preview.view(), preview.game_state) };
-    draw_board(board_view(preview_views));
-    show_board_message([
+    board.show_start(preview);
+    board.show_messages([
       ...board_problems(preview.view(), editors.value('level_state')),
       ...start.problems.map((p) => p.program + ': ' + p.text),
     ]);
   } else {
-    preview_views = null;
-    drawn_facts = null;
-    show_board_message([]);
-    clear_grid();
+    board.show_messages([]);
+    board.show_start(null);
   }
 }
 
@@ -413,110 +402,12 @@ async function do_generate() {
   await update_interface();
 }
 
-// Problems with the level, shown under the board.
-function show_board_message(messages) {
-  const elem = $('board-message');
-  elem.textContent = messages.join('\n');
-  elem.hidden = messages.length === 0;
-}
-
 // After a game that was not won: point to the errors and warnings, if any.
 function problems_tip() {
   const n = editors.count('error') + editors.count('warning');
   if (n === 0) return '';
   return `(There ${n > 1 ? 'are' : 'is'} ${n} error${n > 1 ? 's or warnings' : ' or warning'} in the programs that may explain this: see "Errors and warnings" above the game output.)\n`;
 }
-
-// ---- Looking back ------------------------------------------------------------------
-
-// The board at every time of the game: [{ time, view, moves }], where moves
-// are the moves the player made when it saw this board (in step time+1).
-let snapshots = [];
-let shown_snapshot = -1;
-let final_verdict = null;
-
-function clear_snapshots() {
-  snapshots = [];
-  shown_snapshot = -1;
-  final_verdict = null;
-  update_timeline();
-}
-
-function record_snapshot(time, s) {
-  snapshots.push({ time, view: s.view(), full: full_view(s.view(), s.game_state), moves: null });
-}
-
-// Show the board as it was at a step (an index into snapshots).
-function show_snapshot(index) {
-  if (index < 0 || index >= snapshots.length) return;
-  shown_snapshot = index;
-  const snap = snapshots[index];
-  draw_board(board_view(snap), index > 0 ? board_view(snapshots[index - 1]) : null);
-  debug_tab.highlight();
-  if (index === snapshots.length - 1 && final_verdict) {
-    if (final_verdict === 'win') display_win(); else display_lose();
-  }
-  update_timeline();
-}
-
-// The timeline under the board: usable while the game is paused, and after it ended.
-function update_timeline() {
-  const box = $('timeline-box');
-  box.hidden = snapshots.length === 0;
-  const busy = state.running;
-  const slider = $('timeline');
-  slider.max = String(Math.max(1, snapshots.length));
-  slider.value = String(shown_snapshot + 1);
-  slider.disabled = busy || snapshots.length < 2;
-  $('timeline-prev').disabled = busy || shown_snapshot <= 0;
-  $('timeline-next').disabled = busy || shown_snapshot >= snapshots.length - 1;
-  const snap = snapshots[shown_snapshot];
-  if (snap) {
-    const last = shown_snapshot === snapshots.length - 1;
-    let what = '';
-    if (snap.moves != null) what = snap.moves ? `the player moved ${snap.moves.replace(/\.$/, '').replace(/\. /g, ', ')}` : 'the player made no move';
-    else if (last && final_verdict) what = final_verdict.toUpperCase();
-    $('timeline-label').textContent = `Time ${snap.time} of ${snapshots.at(-1).time}` + (what ? `: ${what}` : '');
-  } else {
-    $('timeline-label').textContent = '';
-  }
-  show_move_note(snap);
-  debug_tab.update();
-}
-
-// Under the timeline: why the player made no move (or several) at the time shown,
-// with links to the lines of the strategy to look at.
-function show_move_note(snap) {
-  const note = $('move-note');
-  const hint = snap && snap.moves != null && run_basis ? move_hint(run_basis.player_move_program, snap.moves, snap.player_problem) : null;
-  note.hidden = !hint;
-  if (!hint) {
-    note.replaceChildren();
-    return;
-  }
-  const parts = [document.createTextNode(hint.text)];
-  if (hint.lines.length) {
-    parts.push(document.createTextNode(` See line${hint.lines.length > 1 ? 's' : ''} `));
-    hint.lines.forEach((line, i) => {
-      if (i) parts.push(document.createTextNode(i === hint.lines.length - 1 ? ' and ' : ', '));
-      const link = document.createElement('button');
-      link.className = 'link-button';
-      link.textContent = String(line);
-      link.title = 'Show this line of your strategy';
-      link.addEventListener('click', () => editors.go_to('player_move_program', { line, col: 1 }));
-      parts.push(link);
-    });
-    parts.push(document.createTextNode(' of your strategy.'));
-  }
-  if (changed_since(run_basis).includes('player_move_program')) {
-    parts.push(document.createTextNode(' (You changed your strategy since this game: play again to see what it does now.)'));
-  }
-  note.replaceChildren(...parts);
-}
-
-$('timeline').addEventListener('input', () => show_snapshot(Number($('timeline').value) - 1));
-$('timeline-prev').addEventListener('click', () => show_snapshot(shown_snapshot - 1));
-$('timeline-next').addEventListener('click', () => show_snapshot(shown_snapshot + 1));
 
 // ---- Playing -------------------------------------------------------------------
 
@@ -528,10 +419,10 @@ function end_playing({ stopped = false } = {}) {
   hide_tutorial_invite();
   if (stopped) return_to_time = null;
   results.games++;
-  results.verdict = stopped ? 'stopped' : final_verdict || 'lose';
+  results.verdict = stopped ? 'stopped' : board.verdict || 'lose';
   session = null;
   state.go('idle');
-  update_timeline();
+  board.update();
   if (stopped) {
     run_basis = null;
     update_interface();
@@ -574,7 +465,7 @@ async function play_game(one_step) {
   state.go('playing', { one_step });
   if (start_game) {
     debug_tab.clear();
-    clear_snapshots();
+    board.clear();
     editors.clear_run_problems();
     const verbose_checkbox = $('verbose');
     const game = editors.game();
@@ -589,9 +480,9 @@ async function play_game(one_step) {
       end_playing({ stopped: state.is('stopping') });
       return;
     }
-    record_snapshot(0, session);
+    board.record(0, session);
   }
-  update_timeline();
+  board.update();
   await play_loop();
 }
 
@@ -599,15 +490,8 @@ async function play_game(one_step) {
 // shown before (or the end, if the game is over earlier now).
 let return_to_time = null;
 async function play_again() {
-  return_to_time = snapshots[shown_snapshot] ? snapshots[shown_snapshot].time : null;
+  return_to_time = board.shown_time;
   await do_play();
-}
-
-// The snapshot to show when a game is over.
-function end_snapshot() {
-  const index = return_to_time == null ? -1 : snapshots.findIndex((x) => x.time === return_to_time);
-  return_to_time = null;
-  return index >= 0 ? index : snapshots.length - 1;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -621,26 +505,26 @@ async function play_loop() {
     }
     if (state.is('pausing')) {
       state.go('paused');
-      show_snapshot(snapshots.length - 1);
+      board.show_last();
       return;
     }
     // (at the speed 'Instant', the board is only drawn at the end)
-    if (speed >= 0) show_snapshot(snapshots.length - 1);
-    else shown_snapshot = -1;
+    if (speed >= 0) board.show_last();
+    else board.show_none();
     const step = await session.step();
-    snapshots.at(-1).moves = step.verdict ? null : (step.moves || '');
-    snapshots.at(-1).player_problem = (step.problems || []).find((p) => p && p.program === 'Player strategy') || null;
+    board.record_step(step);
     editors.show_run_problems(step.problems);
     if (state.is('stopping')) continue;
     if (step.report) debug_tab.add(step.report, session.time_step);
     if (step.verdict) {
-      final_verdict = step.verdict;
+      board.record_verdict(step.verdict);
       debug_tab.add(step.verdict === 'win' ? step.message : step.message + problems_tip());
       end_playing();
-      show_snapshot(end_snapshot());
+      board.show_time(return_to_time);
+      return_to_time = null;
       return;
     }
-    record_snapshot(session.time_step, session);
+    board.record(session.time_step, session);
     if (state.one_step) state.go('pausing');
     if (state.is('pausing')) continue;
     await sleep(Math.max(0, speed));
@@ -666,7 +550,7 @@ function do_stop() {
 
 function reset_debugging() {
   debug_tab.clear();
-  clear_snapshots();
+  board.clear();
   run_basis = null;
 }
 
@@ -1124,7 +1008,7 @@ async function load_seeded_level(seed) {
   set_level_basis(`level ${seed} of the test`);
   await update_interface();
   level_seed = seed;
-  show_board_message([`This is level ${seed} of the test. Play plays it exactly as in the test.`]);
+  board.show_messages([`This is level ${seed} of the test. Play plays it exactly as in the test.`]);
 }
 
 function link_to(code, seed = null) {
@@ -1198,20 +1082,6 @@ async function start_tutorial() {
 // The example games (to compare the games of students with), as listed in the page.
 const EXAMPLES = [...example_games.querySelectorAll('option')].map((o) => ({ name: o.textContent, path: o.value }));
 
-// What the board shows now, in words (the caption of a picture of it).
-function board_caption() {
-  const full = options.grader && options.full_view ? ' (everything shown, also what the player does not see)' : '';
-  const snap = snapshots[shown_snapshot];
-  if (snap) {
-    const last = shown_snapshot === snapshots.length - 1;
-    let what = '';
-    if (snap.moves) what = `: the player moved ${snap.moves.replace(/\.$/, '').replace(/\. /g, ', ')}`;
-    else if (last && final_verdict) what = `: ${final_verdict.toUpperCase()}`;
-    return `Time ${snap.time} of ${snapshots.at(-1).time}${what}` + (level_seed != null ? `, level ${level_seed} of the test` : '') + full;
-  }
-  return (level_seed != null ? `Level ${level_seed} of the test` : 'The start of the level') + full;
-}
-
 const grader = new GraderTab({
   solver, editors,
   current: () => current,
@@ -1237,8 +1107,8 @@ const grader = new GraderTab({
   },
   load_seeded_level,
   go_to: (field, line) => editors.go_to(field, { line, col: 1 }),
-  board_facts: () => drawn_facts,
-  board_caption,
+  board_facts: board.facts,
+  board_caption: () => board.caption(level_seed),
   download: save,
   forget_work: (origin) => {
     work.forget(origin);
@@ -1348,11 +1218,11 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (state.is('playing')) do_pause();
     else if (!$('step-button').disabled) do_step();
-  } else if (snapshots.length && !state.running) {
-    const to = { ArrowLeft: shown_snapshot - 1, ArrowRight: shown_snapshot + 1, Home: 0, End: snapshots.length - 1 }[e.key];
+  } else if (board.length && !state.running) {
+    const to = { ArrowLeft: board.shown - 1, ArrowRight: board.shown + 1, Home: 0, End: board.length - 1 }[e.key];
     if (to == null) return;
     e.preventDefault();
-    show_snapshot(Math.max(0, Math.min(snapshots.length - 1, to)));
+    board.show(Math.max(0, Math.min(board.length - 1, to)));
   }
 });
 
@@ -1413,7 +1283,7 @@ function apply_options() {
   if (options.grader) grading_tutorial.invite();
   if (board_view_shown !== Boolean(options.grader && options.full_view)) {
     board_view_shown = Boolean(options.grader && options.full_view);
-    redraw_board();
+    board.redraw();
   }
   if (options.solutions && !solutions_group.isConnected) example_games.append(solutions_group);
   if (!options.solutions && solutions_group.isConnected) solutions_group.remove();
