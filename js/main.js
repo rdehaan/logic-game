@@ -1,7 +1,8 @@
 // The page: the buttons and the lock of the game rules, playing a game step by
-// step (with what the board shows, and the Debug tab), the options, loading and
-// saving games (saved work, share links, files, game folders and linked
-// folders), and the wiring of the Versions tab, the tutorial and the Grading tab.
+// step (with what the board shows), what the options do, loading and saving games
+// (saved work, share links and files), and the wiring of the parts that have a file
+// of their own (such as the Debug tab, testing a strategy, game folders, the
+// Versions tab, the tutorial and the Grading tab).
 import clingo from '../vendor/clingo-wasm/index.web.js';
 import { create_solver } from './solver.js';
 import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, replay_rng } from './engine.js';
@@ -13,6 +14,7 @@ import { GraderTab } from './grader.js';
 import { board_problems, move_hint } from './hints.js';
 import { GameState } from './game-state.js';
 import { WorkStore, encode_game, decode_game, game_id, same_game } from './storage.js';
+import { load_options, connect_options } from './options.js';
 import { create_strategy_test } from './strategy-test.js';
 import { VersionStore, read_file, file_stem } from './versions.js';
 import { VersionsTab } from './versions-tab.js';
@@ -1381,40 +1383,11 @@ window.addEventListener('storage', (e) => {
 
 // ---- Options --------------------------------------------------------------------------
 //
-// Set in Settings (the gear at the top; kept in this browser), or in the URL, e.g.
-// ?side_by_side=true&mark_changes=true&solutions=true&editor=true&internals=true&timeout=30
-// (then only for this visit). Every checkbox option can be set in the URL.
+// options.js reads and keeps them; here is what each of them does on the page.
 
 const params = new URLSearchParams(window.location.search);
-const OPTIONS_KEY = 'logic-game:options';
-const DEFAULT_OPTIONS = {
-  side_by_side: true, only_changes: false, mark_changes: false, solutions: false, editor: false, internals: false,
-  grader: false, full_view: false, timeout: solver.timeout_ms / 1000,
-};
-
-function stored_options() {
-  try {
-    return JSON.parse(storage.getItem(OPTIONS_KEY)) || {};
-  } catch {
-    return {};
-  }
-}
-
-const options = { ...DEFAULT_OPTIONS, ...stored_options() };
-for (const [key, value] of Object.entries(DEFAULT_OPTIONS)) {
-  if (typeof value === 'boolean' && params.has(key)) options[key] = ['true', '1', 'yes', ''].includes(params.get(key));
-}
-if (Number(params.get('timeout')) > 0) options.timeout = Number(params.get('timeout'));
-
-function set_option(key, value) {
-  options[key] = value;
-  try {
-    storage.setItem(OPTIONS_KEY, JSON.stringify({ ...stored_options(), [key]: value }));
-  } catch {
-    // (only for this visit)
-  }
-  apply_options();
-}
+const DEFAULT_TIMEOUT = solver.timeout_ms / 1000;
+const options = load_options({ storage, params, timeout: DEFAULT_TIMEOUT });
 
 const solutions_group = document.querySelector('#example-games optgroup[label="Solutions"]');
 let board_view_shown = false;      // (whether the board shows everything)
@@ -1427,7 +1400,6 @@ function apply_options() {
     debug_tab.resize();
   }
   $('visual-container').classList.toggle('hide-changes', !options.mark_changes);
-  $('mark-changes').checked = options.mark_changes;
   $('level-editor').style.display = options.editor ? '' : 'none';
   $('tab6').style.display = options.internals ? '' : 'none';
   document.querySelector('label[for="tab6"]').style.display = options.internals ? '' : 'none';
@@ -1445,22 +1417,11 @@ function apply_options() {
   }
   if (options.solutions && !solutions_group.isConnected) example_games.append(solutions_group);
   if (!options.solutions && solutions_group.isConnected) solutions_group.remove();
-  solver.timeout_ms = Math.max(1, Number(options.timeout) || DEFAULT_OPTIONS.timeout) * 1000;
-  for (const input of document.querySelectorAll('[data-option]')) {
-    if (input.type === 'checkbox') input.checked = Boolean(options[input.dataset.option]);
-    else if (document.activeElement !== input) input.value = String(options[input.dataset.option]);
-  }
+  solver.timeout_ms = Math.max(1, Number(options.timeout) || DEFAULT_TIMEOUT) * 1000;
   debug_tab.update();
 }
 
-for (const input of document.querySelectorAll('[data-option]')) {
-  input.addEventListener('change', () => {
-    const key = input.dataset.option;
-    if (input.type === 'checkbox') set_option(key, input.checked);
-    else if (Number(input.value) > 0) set_option(key, Number(input.value));
-  });
-}
-$('mark-changes').addEventListener('change', () => set_option('mark_changes', $('mark-changes').checked));
+connect_options({ options, storage, on_change: apply_options });
 apply_options();
 
 // Select a particular tab if specified in the URL

@@ -49,6 +49,7 @@ const PRECACHE = [
   'js/main.js',
   'js/theme.js',
   'js/modal.js',
+  'js/options.js',
   'js/solver.js',
   'js/storage.js',
   'js/strategy-test.js',
