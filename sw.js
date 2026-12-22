@@ -10,7 +10,7 @@
 //   longer in PRECACHE are removed (e.g. after a file of the site was renamed),
 //   and so are caches under other names.
 //
-// A test (test/browser.test.mjs) checks that PRECACHE holds every file the page loads.
+// A test (test/browser-page.test.mjs) checks that PRECACHE holds every file the page loads.
 
 const CACHE = 'logic-game';
 const NETWORK_TIMEOUT_MS = 4000;

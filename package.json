@@ -16,8 +16,8 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "test:unit": "node --test \"test/!(browser).test.mjs\"",
-    "test:browser": "node --test test/browser.test.mjs",
+    "test:unit": "node --test \"test/!(browser*).test.mjs\"",
+    "test:browser": "node --test \"test/browser-*.test.mjs\"",
     "lint": "eslint .",
     "vendor": "node tools/vendor.mjs",
     "serve": "node tools/serve.mjs",

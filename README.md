@@ -387,7 +387,7 @@ npm run game -- play flag3           # the command-line version (see docs/CLI.md
 Opening `index.html` directly from disk does not work (browsers do not run web
 workers from `file://` URLs); use `npm run serve`.
 
-Without a browser, the tests in `browser.test.mjs` are *skipped*, not failed, so `npm test`
+Without a browser, the tests in `browser-*.test.mjs` are *skipped*, not failed, so `npm test`
 still passes: look for `# skipped` in the summary. Run `npx playwright install chromium`, or set
 `CHROMIUM_PATH` to the executable of a Chromium that is already installed. On CI (where the
 environment variable `CI` is set) a missing browser is an error instead.
@@ -413,7 +413,8 @@ The tests (in `test/`, run with Node's built-in test runner) check:
 - `engine.test.mjs`: the solver and the game engine, with clingo; every program of every
   example is free of syntax errors, every example solution wins (on fixed random levels), the
   history is only kept when it is needed, and tests of a strategy can be repeated exactly;
-- `browser.test.mjs`: the page in Chromium: playing (also step by step, with the slider and the
+- `browser-*.test.mjs` (one file per topic, which run at the same time; what they share is in
+  `browser-helpers.mjs`): the page in Chromium: playing (also step by step, with the slider and the
   Debug tab), generating levels, the lock of the game rules and the line under the board, errors
   and warnings shown in the editors, programs that do not terminate, Stop, Pause, options (in the
   Control tab and the URL), loading files, saved work, share links, snapshots, comparing and
