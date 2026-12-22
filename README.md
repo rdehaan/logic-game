@@ -56,6 +56,7 @@ shows how long clingo took for each program in each step.
 | `js/versions.js` | Snapshots, differences between versions, project and backup files (no DOM) |
 | `js/versions-tab.js` | The Versions tab |
 | `js/folder.js` | The folder format (one `.lp` file per program), and zip files (no DOM) |
+| `js/game-folders.js` | Game folders in the page: downloading, loading and linking one (on the Versions tab) |
 | `js/folder-link.js` | Linking the page to a game folder on disk (Chrome and Edge) |
 | `js/text-board.js` | The board as text, for the command-line version (no DOM) |
 | `bin/logic-game.mjs` | The command-line version, also for grading (see [docs/CLI.md](docs/CLI.md)) |

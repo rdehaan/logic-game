@@ -1,7 +1,7 @@
 // The Versions tab: snapshots (also the automatic ones, see REASONS), comparing
 // versions, project files and the backup of everything, and the list of all
-// games with saved work in this browser. (Share links, plain game files and
-// game folders on that tab are handled in main.js.)
+// games with saved work in this browser. (Share links and plain game files on
+// that tab are handled in main.js, game folders in game-folders.js.)
 //
 // The page (main.js) passes in what this tab needs from it (`app`):
 //   current()              -> { origin, title, original } of the game being edited (or null)
