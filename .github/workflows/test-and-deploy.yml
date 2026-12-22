@@ -85,6 +85,8 @@ jobs:
           mkdir _site
           git ls-files | grep -vE '^(test|tools|\.github)/|^package(-lock)?\.json$|^\.gitignore$|^eslint\.config\.js$' \
             | xargs cp --parents -t _site
+      # So that a visitor never gets a mix of files of two versions (see sw.js)
+      - run: node tools/stamp-site.mjs _site
       # Each attempt of a run gets an artifact of its own: when a run is run
       # again, the artifact of the earlier attempt is still there, and with
       # the same name deploy-pages stops ("Multiple artifacts named ...").

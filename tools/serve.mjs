@@ -25,8 +25,10 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 
-export function createServer() {
+// (the tests serve other folders too: `folder` gives the one to use, for each request)
+export function createServer({ folder = () => root, cache_control = 'no-cache' } = {}) {
   return http.createServer((req, res) => {
+    const root = folder();
     const url = new URL(req.url, 'http://localhost');
     let pathname;
     try {
@@ -50,7 +52,7 @@ export function createServer() {
       }
       res.writeHead(200, {
         'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': cache_control,
       });
       res.end(data);
     });

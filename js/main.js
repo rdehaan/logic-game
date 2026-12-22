@@ -21,6 +21,7 @@ import { files_to_game, file_names, game_to_files, make_zip, read_zip, strip_com
 import {
   FolderLink, folder_links_supported, folder_is_empty, remember_folder, remembered_folder, forget_folder, permission,
 } from './folder-link.js';
+import { watch_updates } from './updates.js';
 import './modal.js';
 
 const solver = create_solver(clingo);
@@ -2074,9 +2075,7 @@ async function start() {
   update_folder_controls();
   if (!window.location.hash && params.get('tutorial') !== 'true') await offer_folder();
   // Keep the files of the game, so that it also works offline (see sw.js)
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('no offline use:', e));
-  }
+  watch_updates($('update-notice'), $('update-button'));
   document.body.dataset.ready = 'true';   // (for the browser tests)
 }
 start();

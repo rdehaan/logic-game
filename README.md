@@ -43,6 +43,7 @@ shows how long clingo took for each program in each step.
 | `css/main.css`, `css/visual.css` | The look of the page, and of the board |
 | `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the board shows, the Debug tab, options, loading and saving games, game folders, and wiring up the other modules |
 | `js/game-state.js` | What the page is doing (nothing, generating, testing, playing, paused, ...), and what can follow what (no DOM) |
+| `js/updates.js` | The notice that there is a new version of the site |
 | `js/theme.js` | Light or dark: the choice of the theme button at the top, set on the page before it is shown (a plain script, not a module) |
 | `js/engine.js` | The game engine: how the programs are run and connected (no DOM) |
 | `js/solver.js` | Calls clingo-wasm: time limit, stopping, reading results and errors (no DOM) |
@@ -358,9 +359,17 @@ not won, or there are errors (and `grade` when a submission has no game, or it c
 ## Offline use
 
 After the first visit, the game also works without a network connection (`sw.js`): the
-files it needs are stored in the browser. Online, the files still come from the network
-first, so a new version of the site is used right away. When the page loads a new file,
+files it needs are stored in the browser. When the page loads a new file,
 add it to `PRECACHE` in `sw.js` (a test checks this).
+
+On the published site, all files of the page come from one version, also right after a new
+version was published. The workflow stamps the site (`node tools/stamp-site.mjs _site`): it writes
+the hash of every file into the published `sw.js`. The browser stores a version only when it has every
+file of it with the right hash (files that did not change, such as clingo, are not downloaded
+again), and the page always comes from the stored version. When a new version is stored, the page
+offers to load it (`js/updates.js`); it is also used when all pages of the site were closed.
+Without the stamp (`npm run serve`), the files come from the network first, so that changes are
+seen right away.
 
 On the first visit, the page downloads clingo (`clingo.wasm`, 2.6 MB, the largest file by far)
 itself, with a progress bar over the board, and hands the downloaded file to clingo's worker
@@ -422,7 +431,7 @@ The tests (in `test/`, run with Node's built-in test runner) check:
   Control tab and the URL), loading files, saved work, share links, snapshots, comparing and
   restoring versions, project and backup files, game folders (download, load, link), testing a
   strategy, the tutorial, help in the editors, boards of all sizes, the page on a phone, offline
-  use, grader mode (the whole board; loading Canvas' download, testing, grading, feedback in
+  use, a new version of the site (never a mix of two versions), grader mode (the whole board; loading Canvas' download, testing, grading, feedback in
   every format, keeping the grading, exporting and importing it, the grading tutorial and its sample
   session), and that nothing is loaded from
   other sites (fonts included).
@@ -516,7 +525,8 @@ For a copy (a fork) of your own on GitHub:
 
    (`grep -rn rdehaan --exclude-dir=node_modules --exclude-dir=vendor .` finds them all.)
 
-To serve the site anywhere else, copy the same files to a web server. Serve them over HTTPS (or
+To serve the site anywhere else, copy the same files to a web server, and run
+`node tools/stamp-site.mjs FOLDER` on the copy (see *Offline use*; again after every change). Serve them over HTTPS (or
 from `localhost`): otherwise the browser does not run the service worker, and the game does not
 work offline. (`tools/serve.mjs` shows which content types the files need.)
 

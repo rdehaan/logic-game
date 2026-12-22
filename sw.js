@@ -1,18 +1,26 @@
 // Service worker: makes the game work offline (e.g. with bad Wi-Fi in a classroom).
 //
-// - On the first visit, the files the game needs are stored (PRECACHE).
-// - Online, every file comes from the network as usual (so a new version of the
-//   site is used right away), and the stored copy is updated.
-// - Offline, or when the network does not answer within NETWORK_TIMEOUT_MS,
-//   the stored copy is used.
+// A published site is stamped (tools/stamp-site.mjs, run by the workflow): HASHES
+// then has the hash of every file. All files of the page come from one version:
+// - A version is stored only as a whole, and only when every file has the right
+//   hash. (Right after a new version was published, the browser or the server
+//   can still give old files: mixed with new ones, the page may not even start.)
+//   Files that did not change are taken from the version stored before.
+// - The page and all its files come from the stored version, also online.
+// - A new version is stored next to it. It is used when the player says so (the
+//   notice at the top of the page, js/updates.js), or when no page of the site is open.
 //
-// - When a new version of this file is taken into use, stored files that are no
-//   longer in PRECACHE are removed (e.g. after a file of the site was renamed),
-//   and so are caches under other names.
+// Without the stamp (npm run serve, or a plain copy of the repository), every
+// file comes from the network as usual, so that changes are seen right away; the
+// stored copy is updated, and used offline, or when the network does not answer
+// within NETWORK_TIMEOUT_MS.
 //
 // A test (test/browser-page.test.mjs) checks that PRECACHE holds every file the page loads.
 
-const CACHE = 'logic-game';
+// Filled in by tools/stamp-site.mjs: { version, files: { file in PRECACHE: its SHA-256 } }
+const HASHES = null;
+
+const CACHE = HASHES ? 'logic-game-' + HASHES.version : 'logic-game';
 const NETWORK_TIMEOUT_MS = 4000;
 
 const PRECACHE = [
@@ -45,6 +53,7 @@ const PRECACHE = [
   'js/versions.js',
   'js/versions-tab.js',
   'js/tutorial.js',
+  'js/updates.js',
   'js/grading-tutorial.js',
   'js/folder.js',
   'js/folder-link.js',
@@ -84,9 +93,51 @@ const PRECACHE = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
+    if (!HASHES) {
+      const cache = await caches.open(CACHE);
+      await cache.addAll(PRECACHE);
+      await self.skipWaiting();
+      return;
+    }
+    const earlier = (await caches.keys()).filter((name) => name !== CACHE);
+    // (all files first: a version that is not complete is not stored)
+    const files = await Promise.all(PRECACHE.map(async (f) => [f, await right_file(f, earlier)]));
     const cache = await caches.open(CACHE);
-    await cache.addAll(PRECACHE);
+    await Promise.all(files.map(([f, response]) => cache.put(f, response)));
+    // Pages that are open go on with their own version (see 'message' below), unless
+    // that was a site without a stamp, where the pages take their files from the network
+    if (!earlier.some((name) => name.startsWith('logic-game-'))) await self.skipWaiting();
+  })());
+});
+
+// A file with the right hash: from an earlier version, or from the network
+// (past the browser's own cache, if that still has an old one).
+async function right_file(f, earlier) {
+  for (const name of earlier) {
+    const stored = await (await caches.open(name)).match(f);
+    if (stored && await sha256(stored) === HASHES.files[f]) return stored;
+  }
+  for (const cache of ['default', 'reload']) {
+    const response = await fetch(f, { cache });
+    if (response.ok && await sha256(response) === HASHES.files[f]) return response;
+  }
+  throw new Error(`${f} is not the file of this version (yet)`);     // (the browser tries again on a next visit)
+}
+
+async function sha256(response) {
+  const hash = await crypto.subtle.digest('SHA-256', await response.clone().arrayBuffer());
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// The player chose to use the new version: the page that asked loads again, and
+// the others (which are still the old version) are told.
+self.addEventListener('message', (event) => {
+  if (event.data !== 'use-new-version') return;
+  event.waitUntil((async () => {
     await self.skipWaiting();
+    for (const client of await self.clients.matchAll({ includeUncontrolled: true })) {
+      if (client.id !== event.source.id) client.postMessage('new-version-in-use');
+    }
   })());
 });
 
@@ -107,18 +158,29 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
-  event.respondWith(network_first(request));
+  event.respondWith(HASHES ? stored_version(request) : network_first(request));
 });
+
+// The page itself is stored once, whatever its options (?file=..., ?tab=...).
+// (Only the page: other pages of the site, such as docs/instructions.html
+// opened on its own, are stored under their own name.)
+function is_page(request) {
+  const root = new URL('./', self.location).pathname;
+  const path = new URL(request.url).pathname;
+  return request.mode === 'navigate' && (path === root || path === root + 'index.html');
+}
+
+// The file of the stored version (files that are not part of the page, such as
+// docs/CLI.md, come from the network).
+async function stored_version(request) {
+  const cache = await caches.open(CACHE);
+  return await cache.match(is_page(request) ? new URL('./', self.location).href : request) || fetch(request);
+}
 
 async function network_first(request) {
   const cache = await caches.open(CACHE);
-  // The page itself is stored once, whatever its options (?file=..., ?tab=...).
-  // (Only the page: other pages of the site, such as docs/instructions.html
-  // opened on its own, are stored under their own name.)
-  const root = new URL('./', self.location);
-  const path = new URL(request.url).pathname;
-  const is_app = request.mode === 'navigate' && (path === root.pathname || path === root.pathname + 'index.html');
-  const key = is_app ? root.href : request;
+  const is_app = is_page(request);
+  const key = is_app ? new URL('./', self.location).href : request;
   const network = fetch(request).then((response) => {
     if (response.ok && response.type === 'basic') cache.put(key, response.clone());
     return response;
