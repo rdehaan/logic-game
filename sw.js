@@ -51,6 +51,7 @@ const PRECACHE = [
   'js/modal.js',
   'js/solver.js',
   'js/storage.js',
+  'js/strategy-test.js',
   'js/versions.js',
   'js/versions-tab.js',
   'js/tutorial.js',

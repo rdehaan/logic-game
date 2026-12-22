@@ -43,6 +43,7 @@ shows how long clingo took for each program in each step.
 | `css/main.css`, `css/visual.css` | The look of the page, and of the board |
 | `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the board shows, options, loading and saving games, game folders, and wiring up the other modules |
 | `js/debug-tab.js` | The Debug tab: what went into and came out of each program, step by step |
+| `js/strategy-test.js` | *Test your strategy*: playing many random levels, and opening one of them again |
 | `js/game-state.js` | What the page is doing (nothing, generating, testing, playing, paused, ...), and what can follow what (no DOM) |
 | `js/updates.js` | The notice that there is a new version of the site |
 | `js/theme.js` | Light or dark: the choice of the theme button at the top, set on the page before it is shown (a plain script, not a module) |

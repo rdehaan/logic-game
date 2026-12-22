@@ -4,7 +4,7 @@
 // folders), and the wiring of the Versions tab, the tutorial and the Grading tab.
 import clingo from '../vendor/clingo-wasm/index.web.js';
 import { create_solver } from './solver.js';
-import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, test_strategy, replay_rng } from './engine.js';
+import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, replay_rng } from './engine.js';
 import { Editors, make_example_editors } from './editors.js';
 import { create_debug_tab } from './debug-tab.js';
 import { show_grid, clear_grid, display_win, display_lose } from './grid-visual.js';
@@ -13,6 +13,7 @@ import { GraderTab } from './grader.js';
 import { board_problems, move_hint } from './hints.js';
 import { GameState } from './game-state.js';
 import { WorkStore, encode_game, decode_game, game_id, same_game } from './storage.js';
+import { create_strategy_test } from './strategy-test.js';
 import { VersionStore, read_file, file_stem } from './versions.js';
 import { VersionsTab } from './versions-tab.js';
 import { Tutorial, first_games_html } from './tutorial.js';
@@ -90,8 +91,6 @@ let level_locked = false;      // the game rules are locked (needed to generate 
 // The seed of the level in the editors, if it is a level from a test (or from a
 // link to one): then Play plays it with the same random numbers as the test did.
 let level_seed = null;
-// The last test: the game as it was tested (encoded, for links), and the verdict of each level
-let last_test = null;
 
 // What the board is based on:
 // - level_basis: where the level came from ({ source, at, programs }), with the
@@ -1111,7 +1110,7 @@ async function share_game() {
 // strategy, and wait for a level that is being generated.
 async function stop_game_if_playing() {
   do_stop();
-  cancel_test();
+  strategy_test.cancel();
   while (!state.idle) await sleep(20);
 }
 
@@ -1230,6 +1229,16 @@ function select_tab(n) {
 
 // ---- Testing a strategy on many levels ------------------------------------------------
 
+const strategy_test = create_strategy_test({
+  state, solver, editors,
+  app: {
+    lock_rules,
+    current: () => current,
+    record_test: (...result) => versions_tab.record_test(...result),
+    load_level: load_seeded_level,
+    link_to,
+  },
+});
 
 // The random numbers for playing the current level.
 async function play_rng(game) {
@@ -1258,135 +1267,6 @@ function link_to(code, seed = null) {
   query.delete('file');
   return window.location.origin + window.location.pathname + (query.size ? '?' + query : '') +
     '#game=' + code + (seed != null ? '&seed=' + seed : '');
-}
-
-async function copy_text(text, status_elem) {
-  try {
-    await navigator.clipboard.writeText(text);
-    status_elem.textContent = 'The link is copied to the clipboard.';
-  } catch {
-    window.prompt('Copy this link:', text);
-  }
-}
-
-async function run_test() {
-  if (!state.idle) return;
-  const levels = Math.max(1, Math.min(1000, Number($('test-levels').value) || 20));
-  lock_rules();
-  state.go('testing');
-  $('test-cancel').hidden = false;
-  $('test-summary').textContent = '';
-  $('test-results').replaceChildren();
-  $('test-level').hidden = true;
-  $('test-level-status').textContent = '';
-  last_test = null;
-  const tested = current;     // (the test result is kept with this game)
-  const game = editors.game();
-  const code = await encode_game(game);
-  const counts = {};
-  const verdicts = [];
-  const t0 = performance.now();
-  try {
-    await test_strategy(solver, game, {
-      levels,
-      cancelled: () => state.is('canceling'),
-      on_level: (r) => {
-        counts[r.verdict] = (counts[r.verdict] || 0) + 1;
-        verdicts[r.seed] = r.verdict;
-        $('test-progress').textContent = `Level ${r.seed} of ${levels} played..`;
-        $('test-summary').textContent = test_summary(counts);
-        if (r.verdict !== 'win') $('test-results').append(test_result_item(r, code));
-      },
-    });
-  } finally {
-    const canceled = state.is('canceling');
-    state.go('idle');
-    $('test-cancel').hidden = true;
-    const n = Object.values(counts).reduce((a, b) => a + b, 0);
-    $('test-progress').textContent = (canceled ? `Canceled after ${n} levels` : `Done`) +
-      ` (${((performance.now() - t0) / 1000).toFixed(1)} seconds).`;
-    // Any level of the test can be played again (not only the ones listed)
-    if (n > 0) {
-      last_test = { code, verdicts, levels: verdicts.length - 1 };
-      const number = $('test-level-number');
-      number.max = String(last_test.levels);
-      if (!(Number(number.value) >= 1 && Number(number.value) <= last_test.levels)) number.value = '1';
-      $('test-level').hidden = false;
-    }
-    // The result is kept with this version of the programs (see the Versions tab)
-    if (!canceled && n > 0) {
-      const s = versions_tab.record_test(tested, game, n, counts);
-      if (s) $('test-summary').append(' ', test_kept_note(s));
-    }
-  }
-}
-
-function test_kept_note(s) {
-  const a = document.createElement('a');
-  a.href = '?tab=7';
-  a.dataset.tab = '7';
-  a.className = 'tab-link';
-  a.textContent = s.name ? `(Kept with the snapshot "${s.name}" in the Versions tab.)` : '(Kept with this version in the Versions tab.)';
-  return a;
-}
-
-function test_summary(counts) {
-  const n = Object.values(counts).reduce((a, b) => a + b, 0);
-  const names = { win: 'won', lose: 'lost', timeout: 'timed out (500 steps)', stopped: 'stopped (clingo took too long)', 'no level': 'no level generated' };
-  const parts = Object.entries(names).filter(([k]) => counts[k]).map(([k, name]) => `${counts[k]} ${name}`);
-  return `${n} level${n > 1 ? 's' : ''}: ${parts.join(', ')}.`;
-}
-
-function test_result_item(r, code) {
-  const li = document.createElement('li');
-  const text = document.createElement('span');
-  text.textContent = `Level ${r.seed}: ${r.message}` + (r.steps ? ` (after ${r.steps} steps)` : '');
-  li.append(text);
-  if (r.verdict !== 'no level') {
-    const load = document.createElement('button');
-    load.className = 'control-button';
-    load.textContent = 'Load this level';
-    load.addEventListener('click', () => load_seeded_level(r.seed));
-    const link = document.createElement('button');
-    link.className = 'control-button';
-    link.textContent = 'Copy link';
-    link.addEventListener('click', () => copy_text(link_to(code, r.seed), $('test-progress')));
-    li.append(' ', load, ' ', link);
-  }
-  return li;
-}
-
-// The level of the last test whose number is filled in (or null, with the reason shown).
-function chosen_test_level() {
-  const status = $('test-level-status');
-  status.textContent = '';
-  if (!last_test) return null;
-  const seed = Number($('test-level-number').value);
-  if (!Number.isInteger(seed) || seed < 1 || seed > last_test.levels) {
-    status.textContent = `The test played levels 1 to ${last_test.levels}.`;
-    return null;
-  }
-  if (last_test.verdicts[seed] === 'no level') {
-    status.textContent = `No level was generated for level ${seed}.`;
-    return null;
-  }
-  return seed;
-}
-
-function load_test_level() {
-  const seed = chosen_test_level();
-  if (seed != null) load_seeded_level(seed);
-}
-
-function copy_test_level_link() {
-  const seed = chosen_test_level();
-  if (seed != null) copy_text(link_to(last_test.code, seed), $('test-level-status'));
-}
-
-function cancel_test() {
-  if (!state.is('testing')) return;
-  state.go('canceling');
-  solver.abort();
 }
 
 // ---- The tutorial ----------------------------------------------------------------------
@@ -1538,7 +1418,11 @@ const actions = {
   ...grader.actions(),
   do_generate, clear_level, reset_level, do_play, do_pause, do_step, do_stop,
   lock_level_generation, unlock_level_generation, lock_rules, unlock_rules, update_interface: show_edited_level, load_game, download_game,
-  share_game, revert_to_original, forget_saved_work, reset_everything, run_test, cancel_test, load_test_level, copy_test_level_link,
+  share_game, revert_to_original, forget_saved_work, reset_everything,
+  run_test: strategy_test.run,
+  cancel_test: strategy_test.cancel,
+  load_test_level: strategy_test.load_chosen,
+  copy_test_level_link: strategy_test.copy_chosen_link,
   take_snapshot: () => versions_tab.take_snapshot(),
   download_project: () => versions_tab.download_project(),
   download_backup: () => versions_tab.download_backup(),
