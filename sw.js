@@ -61,6 +61,7 @@ const PRECACHE = [
   'js/folder.js',
   'js/folder-link.js',
   'js/game-folders.js',
+  'js/games.js',
   'js/grading.js',
   'js/grading-store.js',
   'js/grader.js',

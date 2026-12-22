@@ -1,8 +1,7 @@
 // The page: the buttons and the lock of the game rules, playing a game step by
-// step, what the options do, loading and saving games (saved work, share links and
-// files), and the wiring of the parts that have a file of their own (such as the
-// board, the Debug tab, testing a strategy, game folders, the Versions tab, the
-// tutorial and the Grading tab).
+// step, what the options do, and the wiring of the parts that have a file of their
+// own (such as the board, loading and saving games, the Debug tab, testing a
+// strategy, game folders, the Versions tab, the tutorial and the Grading tab).
 import clingo from '../vendor/clingo-wasm/index.web.js';
 import { create_solver } from './solver.js';
 import { GAME_FIELDS, SOURCE_NAMES, GameSession, generate_level, normalize_game, replay_rng } from './engine.js';
@@ -13,15 +12,14 @@ import { create_board } from './board.js';
 import { GraderTab } from './grader.js';
 import { board_problems } from './hints.js';
 import { GameState } from './game-state.js';
-import { WorkStore, encode_game, decode_game, game_id, same_game } from './storage.js';
+import { create_games, link_to, download_file } from './games.js';
+import { WorkStore } from './storage.js';
 import { load_options, connect_options } from './options.js';
 import { create_strategy_test } from './strategy-test.js';
-import { VersionStore, read_file, file_stem } from './versions.js';
+import { VersionStore } from './versions.js';
 import { VersionsTab } from './versions-tab.js';
 import { Tutorial, first_games_html } from './tutorial.js';
 import { grading_tutorial_steps, sample_submissions, GRADING_TUTORIAL_KEY } from './grading-tutorial.js';
-import { read_zip, strip_common_dir } from './folder.js';
-import { forget_folder } from './folder-link.js';
 import { create_game_folders } from './game-folders.js';
 import { watch_updates } from './updates.js';
 import './modal.js';
@@ -378,7 +376,7 @@ function show_edited_level() {
 async function do_generate() {
   if (!state.idle) return;
   lock_rules();
-  const for_game = current;
+  const for_game = games.current();
   level_seed = null;
   board_notice = '';
   state.go('generating');
@@ -389,7 +387,7 @@ async function do_generate() {
   } finally {
     state.go('idle');
   }
-  if (current !== for_game) return;      // (another game was opened in the meantime)
+  if (games.current() !== for_game) return;      // (another game was opened in the meantime)
   editors.set_value('level_state', level.level_state);
   editors.set_value('level_settings', level.level_settings);
   reset_debugging();
@@ -572,291 +570,18 @@ function set_game(game) {
   return update_interface();
 }
 
-// ---- The game being edited, saved work and share links --------------------------------
-
-let storage = null;
-try {
-  storage = window.localStorage;
-} catch {
-  // no storage (e.g. blocked by the browser): work is not saved
-}
-const work = new WorkStore(storage);
-const versions = new VersionStore(storage);
-const SAVE_DELAY_MS = 500;
-
-// Where the game being edited was loaded from: { origin, title, original }.
-// Changes are saved under `origin`.
-let current = null;
-let save_timer = null;
-
-// Changes are saved a moment after the last one. Before another game is opened:
-// save them now, or drop them (when the saved work is thrown away).
-function save_pending_work() {
-  if (save_timer) save_work_now();
-}
-
-function drop_pending_work() {
-  clearTimeout(save_timer);
-  save_timer = null;
-}
-
-function save_work_now() {
-  drop_pending_work();
-  saved_since = true;
-  if (current) {
-    const game = editors.game();
-    const kept = work.save(current.origin, game, current.original, current.title) || same_game(game, current.original);
-    if (folders.linked()) {
-      folders.save(game, current.title);
-      show_work_notice(null);
-    } else if (!kept) {
-      show_work_notice('Your changes are not saved: the storage of this browser is full, or blocked. ' +
-        'Download the project file (in the Versions tab) to keep them.', true);
-    } else {
-      const saved = work.load(current.origin);
-      show_work_notice(saved ? `Your own version, saved in this browser ${short_when(saved.saved_at)}.` : null);
-    }
-    versions_tab.after_save();
-  }
-}
-
-editors.on_problems = () => update_board_status();
-editors.on_change = (key) => {
-  if (key === 'level_state' || LEVEL_GEN_PROGRAMS.includes(key)) update_controls(); else update_board_status();
-  if (!current || loading_game) return;
-  clearTimeout(save_timer);
-  save_timer = setTimeout(save_work_now, SAVE_DELAY_MS);
-};
-window.addEventListener('pagehide', save_pending_work);
-
-let loading_game = false;
-let saved_since = false;      // (whether a change was saved since the game was opened)
-
-// Load a game; if there is saved work for it, load that instead.
-async function open_game(game, origin, title) {
-  save_pending_work();
-  folders.opening(origin);
-  game = normalize_game(game);
-  current = { origin, title, original: game };
-  const saved = work.load(origin);
-  let shown;
-  saved_since = false;
-  loading_game = true;      // (only while the editors are filled: what is typed after that is saved)
-  try {
-    shown = set_game(saved ? saved.game : game);
-  } finally {
-    loading_game = false;
-  }
-  await shown;
-  if (!saved_since) show_work_notice(saved ? `Your own version, saved in this browser${saved.saved_at ? ' ' + short_when(saved.saved_at) : ''}.` : null);
-  versions_tab.opened();
-}
-
-function show_game_title() {
-  $('game-title').textContent = current ? current.title.replace(/^the /, (m) => m[0].toUpperCase() + m.slice(1)) : '';
-}
-
-// When work was saved, shortly: 'at 19:48' today, otherwise 'on 24 Nov, 19:48'.
-function short_when(iso) {
-  const d = new Date(iso);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (d.toDateString() === new Date().toDateString()) return 'at ' + time;
-  return 'on ' + d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) + ', ' + time;
-}
-
-function show_work_notice(text, is_error = false) {
-  show_game_title();
-  $('work-notice').classList.toggle('error', is_error);
-  if (folders.linked()) {
-    $('work-notice-text').textContent = `Linked to the folder ${folders.name()}: changes are saved into its files, and changes to its files are loaded here.`;
-    $('work-notice').hidden = false;
-    $('work-notice').querySelector('button').hidden = true;
-    return;
-  }
-  $('work-notice').querySelector('button').hidden = false;
-  $('work-notice-text').textContent = text || '';
-  $('work-notice').hidden = !text;
-}
-
-// ---- Game folders on the player's computer ------------------------------------------------
-
-const folders = create_game_folders({
-  work, versions,
-  app: {
-    current: () => current,
-    game: () => editors.game(),
-    open_game,
-    replace: replace_game,
-    stop_game: stop_game_if_playing,
-    lock_rules,
-    save_changes: save_pending_work,
-    auto_snapshot: (reason) => versions_tab.auto_snapshot(reason),
-    show_work_notice,
-    forget_link,
-    download: save,
-  },
-});
-
-// ---- Going back, opening saved work, and loading files ------------------------------------
-
-async function revert_to_original() {
-  if (!current) return;
-  if (!window.confirm(`Throw away your changes to ${current.title}, and go back to the original?`)) return;
-  await stop_game_if_playing();
-  drop_pending_work();
-  versions_tab.auto_snapshot('revert');
-  work.forget(current.origin);
-  await open_game(current.original, current.origin, current.title);
-}
-
-async function forget_saved_work() {
-  if (!window.confirm('Forget all your saved work in this browser, with all snapshots? (Download a backup first to keep it. The game stays as it is on the page until you load it again.)')) return;
-  drop_pending_work();
-  work.forget_all();
-  versions.forget_all();
-  show_work_notice(null);
-  versions_tab.refresh();
-}
-
-// A fresh start: forget everything the page keeps in this browser (all work and
-// snapshots, the options, the tutorial, the linked folder, which sections are
-// open), and load the page again, as on a first visit.
-async function reset_everything() {
-  if (!window.confirm('Reset everything, for a fresh start? This forgets all your work in this browser, with all snapshots, ' +
-    'your options, the tutorial and the linked folder, and loads the page again as on a first visit. ' +
-    '(Download a backup first to keep your work.)')) return;
-  await stop_game_if_playing();
-  drop_pending_work();
-  folders.unlink(false);
-  try {
-    const keys = [];
-    for (let i = 0; i < storage.length; i++) if (storage.key(i).startsWith('logic-game:')) keys.push(storage.key(i));
-    for (const key of keys) storage.removeItem(key);
-  } catch {
-    // (no storage: nothing was kept)
-  }
-  await forget_folder();
-  await grader.forget_all(false);
-  window.location.replace(window.location.pathname);
-}
-
-// Put (some fields of) a game into the editors, as if the player typed it, and save it.
-async function replace_game(game, fields = GAME_FIELDS) {
-  await stop_game_if_playing();
-  if (fields.length === GAME_FIELDS.length) {
-    await set_game(game);
-    lock_level_generation();
-  } else {
-    for (const field of fields) editors.set_value(field, game[field]);
-    if (fields.some((f) => f === 'level_state' || f === 'level_settings')) {
-      // (a level that comes with the programs, e.g. from the files of a folder)
-      level_seed = null;
-      reset_debugging();
-      set_level_basis('loaded');
-      await update_interface();
-    } else if (level_locked && fields.some((f) => RULE_PROGRAMS.includes(f))) {
-      rules_changed();
-      update_controls();
-    }
-  }
-  save_work_now();
-}
-
-// A title for a game that was saved without one (by an older version of the page).
-function title_of(origin) {
-  const m = /^example:(.*)$/.exec(origin);
-  if (m) {
-    const option = [...example_games.options].find((o) => o.value === `examples/${m[1]}.json`);
-    return option ? option.textContent : m[1];
-  }
-  if (origin.startsWith('file:')) return origin.slice(5);
-  if (origin.startsWith('shared:')) return 'a shared game';
-  if (origin.startsWith('tutorial:')) return 'the tutorial game';
-  if (origin.startsWith('folder:')) return origin.slice(7);
-  return origin;
-}
-
-// Open a game from the list of saved work (p: what versions_tab knows about it).
-function can_open(origin, p) {
-  return origin.startsWith('example:') || Boolean(p.original);
-}
-
-async function open_saved(origin, p) {
-  await stop_game_if_playing();
-  forget_link();
-  if (origin.startsWith('example:')) await load_game_from_path(`examples/${origin.slice(8)}.json`, p.title);
-  else await open_game(p.original, origin, p.title);
-  lock_level_generation();
-}
-
-// Put a project (from a file) into this browser: its snapshots are added, and its
-// current version becomes the saved work (the work that was there is kept as a snapshot).
-function import_project(p) {
-  save_pending_work();
-  const about = { title: p.title, original: p.original };
-  const existing = work.load(p.origin);
-  if (existing && !same_game(existing.game, p.game)) {
-    versions.add(p.origin, existing.game, { auto: true, reason: 'load' }, about);
-  }
-  if (versions.merge(p.origin, p.snapshots, about) == null && p.snapshots.length) {
-    throw new Error('the snapshots could not be saved in this browser (its storage is full, or blocked)');
-  }
-  if (p.original) work.save(p.origin, p.game, p.original, p.title);
-  else work.save(p.origin, p.game, null, p.title);
-}
-
-const versions_tab = new VersionsTab({
-  versions, work, storage,
-  app: {
-    current: () => current,
-    game: () => editors.game(),
-    replace: replace_game,
-    title_of,
-    can_open,
-    open: open_saved,
-    download: save,
-    forgot: (origin) => {
-      if (current && current.origin === origin) {
-        drop_pending_work();
-        show_work_notice(null);
-      }
-    },
-  },
-});
-
-async function load_game_from_path(path, title) {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(`could not load ${path} (${response.status})`);
-  const name = path.replace(/^.*\//, '').replace(/\.json$/, '');
-  await open_game(await response.json(), 'example:' + name, title || name);
-}
-
-// Load the game in the link (#game=...), if there is one. Returns whether there was one.
-async function load_game_from_link() {
-  const m = /^#game=([A-Za-z0-9_-]+)(?:&seed=(\d+))?$/.exec(window.location.hash);
-  if (!m) return false;
-  const game = await decode_game(m[1]);
-  await open_game(game, 'shared:' + await game_id(game), 'the shared game');
-  if (m[2]) await load_seeded_level(Number(m[2]));
-  return true;
-}
-
-// The link points to an example or a file from now on, not to a shared game.
-function forget_link() {
-  if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search);
-}
-
-async function share_game() {
-  const code = await encode_game(editors.game());
-  const link = link_to(code, level_seed);
-  $('share-box').hidden = false;
-  $('share-link').value = link;
-  $('share-link').select();
-  try {
-    await navigator.clipboard.writeText(link);
-    $('share-status').textContent = 'The link is copied to the clipboard.';
-  } catch {
-    $('share-status').textContent = 'Copy the link above.';
+// Put only some programs of a game into the editors.
+async function set_fields(game, fields) {
+  for (const field of fields) editors.set_value(field, game[field]);
+  if (fields.some((f) => f === 'level_state' || f === 'level_settings')) {
+    // (a level that comes with the programs, e.g. from the files of a folder)
+    level_seed = null;
+    reset_debugging();
+    set_level_basis('loaded');
+    await update_interface();
+  } else if (level_locked && fields.some((f) => RULE_PROGRAMS.includes(f))) {
+    rules_changed();
+    update_controls();
   }
 }
 
@@ -868,82 +593,71 @@ async function stop_game_if_playing() {
   while (!state.idle) await sleep(20);
 }
 
-async function load_game() {
-  load_status.innerText = 'Loading\u2026';
-  await stop_game_if_playing();
-  try {
-    forget_link();
-    const option = example_games.selectedOptions[0];
-    await load_game_from_path(example_games.value, option ? option.textContent : null);
-    lock_level_generation();
-    load_status.innerText = `Done loading: ${option ? option.textContent : 'the game'}.`;
-  } catch (e) {
-    load_status.innerText = 'Loading failed: ' + e.message;
-  }
-}
+// ---- The game being edited, saved work and share links --------------------------------
 
-async function load_game_from_file(event) {
-  const file = event.target.files.item(0);
-  if (!file) return;
-  await stop_game_if_playing();
-  try {
-    if (/\.zip$/i.test(file.name)) {
-      const all = await read_zip(new Uint8Array(await file.arrayBuffer()));
-      const { dir, paths } = strip_common_dir(Object.keys(all));
-      const contents = Object.fromEntries(Object.keys(all).map((k, i) => [paths[i], all[k]]));
-      const title = await folders.open_contents(contents, dir || file.name.replace(/\.zip$/i, ''));
-      upload_status.innerText = `Done loading: ${file.name} (${title}).`;
-      event.target.value = '';
-      return;
-    }
-    const content = read_file(await file.text(), file.name);
-    if (content.kind === 'backup') {
-      const n = content.projects.length;
-      if (!window.confirm(`This backup holds ${n} game${n > 1 ? 's' : ''}. Load ${n > 1 ? 'them' : 'it'} into this browser? (Your work on these games in this browser is kept as snapshots.)`)) {
-        upload_status.innerText = '';
-        event.target.value = '';
-        return;
-      }
-      for (const p of content.projects) import_project(p);
-      if (current) await open_game(current.original, current.origin, current.title);
-      upload_status.innerText = `Done loading: ${n} game${n > 1 ? 's' : ''}. Open them from the list "Everything in this browser" below.`;
-    } else {
-      forget_link();
-      if (content.kind === 'project') {
-        const p = content.project;
-        import_project(p);
-        await open_game(p.original || p.game, p.origin, p.title);
-        upload_status.innerText = `Done loading the project ${p.title} (${p.snapshots.length} snapshot${p.snapshots.length === 1 ? '' : 's'}).`;
-      } else {
-        await open_game(content.game, 'file:' + file.name, file.name);
-        upload_status.innerText = `Done loading: ${file.name}.`;
-      }
-      lock_level_generation();
-    }
-  } catch (e) {
-    upload_status.innerText = 'Loading failed: ' + e.message;
-  }
-  event.target.value = '';
+let storage = null;
+try {
+  storage = window.localStorage;
+} catch {
+  // no storage (e.g. blocked by the browser): work is not saved
 }
+const work = new WorkStore(storage);
+const versions = new VersionStore(storage);
 
-function download_game() {
-  const game = editors.game();
-  save(file_stem(current ? current.title : 'game') + '.json', JSON.stringify(game, null, 2));
-  if (current) {
-    versions.mark_game_downloaded(current.origin, game, { title: current.title, original: current.original });
-    versions_tab.refresh();
-  }
-}
+const games = create_games({
+  editors, storage, work, versions,
+  app: {
+    set_game, set_fields,
+    stop_game: stop_game_if_playing,
+    lock_rules,
+    load_level: load_seeded_level,
+    level_seed: () => level_seed,
+    folders: () => folders,
+    versions_tab: () => versions_tab,
+    forget_grading: () => grader.forget_all(false),
+  },
+});
 
-function save(filename, data, type = 'application/json') {
-  const blob = new Blob([data], { type });
-  const elem = document.createElement('a');
-  elem.href = URL.createObjectURL(blob);
-  elem.download = filename;
-  document.body.appendChild(elem);
-  elem.click();
-  document.body.removeChild(elem);
-}
+editors.on_problems = () => update_board_status();
+editors.on_change = (key) => {
+  if (key === 'level_state' || LEVEL_GEN_PROGRAMS.includes(key)) update_controls(); else update_board_status();
+  games.changed();
+};
+
+// ---- Game folders on the player's computer ------------------------------------------------
+
+const folders = create_game_folders({
+  work, versions,
+  app: {
+    current: games.current,
+    game: () => editors.game(),
+    open_game: games.open,
+    replace: games.replace,
+    stop_game: stop_game_if_playing,
+    lock_rules,
+    save_changes: games.save_pending,
+    auto_snapshot: (reason) => versions_tab.auto_snapshot(reason),
+    show_work_notice: games.show_work_notice,
+    forget_link: games.forget_link,
+    download: download_file,
+  },
+});
+
+// ---- The Versions tab ---------------------------------------------------------------
+
+const versions_tab = new VersionsTab({
+  versions, work, storage,
+  app: {
+    current: games.current,
+    game: () => editors.game(),
+    replace: games.replace,
+    title_of: games.title_of,
+    can_open: games.can_open,
+    open: games.open_saved,
+    download: download_file,
+    forgot: games.forgot,
+  },
+});
 
 // ---- Tabs ------------------------------------------------------------------------
 
@@ -987,7 +701,7 @@ const strategy_test = create_strategy_test({
   state, solver, editors,
   app: {
     lock_rules,
-    current: () => current,
+    current: games.current,
     record_test: (...result) => versions_tab.record_test(...result),
     load_level: load_seeded_level,
     link_to,
@@ -1016,13 +730,6 @@ async function load_seeded_level(seed) {
   board.show_messages([`This is level ${seed} of the test. Play plays it exactly as in the test.`]);
 }
 
-function link_to(code, seed = null) {
-  const query = new URLSearchParams(window.location.search);
-  query.delete('file');
-  return window.location.origin + window.location.pathname + (query.size ? '?' + query : '') +
-    '#game=' + code + (seed != null ? '&seed=' + seed : '');
-}
-
 // ---- The tutorial ----------------------------------------------------------------------
 
 const TUTORIAL_ORIGIN = 'tutorial:flag1';
@@ -1032,13 +739,13 @@ const tutorial = new Tutorial({
     // A fresh copy of Find the flag 1 (work from an earlier tutorial is forgotten)
     open_game: async () => {
       await stop_game_if_playing();
-      forget_link();
-      save_pending_work();
+      games.forget_link();
+      games.save_pending();
       work.forget(TUTORIAL_ORIGIN);
       versions.forget(TUTORIAL_ORIGIN);
       const response = await fetch('examples/flag1.json');
       if (!response.ok) throw new Error(`could not load the tutorial game (${response.status})`);
-      await open_game(await response.json(), TUTORIAL_ORIGIN, 'the tutorial game (Find the flag 1)');
+      await games.open(await response.json(), TUTORIAL_ORIGIN, 'the tutorial game (Find the flag 1)');
       lock_level_generation();
     },
     load_example,
@@ -1049,17 +756,17 @@ const tutorial = new Tutorial({
       await stop_game_if_playing();
       editors.set_value('player_move_program', text);
     },
-    snapshots: () => (current ? versions.list(current.origin).length : 0),
+    snapshots: () => (games.current() ? versions.list(games.current().origin).length : 0),
   },
 });
 
 // Load an example game (e.g. 'flag2'), and go to the strategy.
 async function load_example(name) {
   await stop_game_if_playing();
-  forget_link();
+  games.forget_link();
   const path = `examples/${name}.json`;
   example_games.value = path;
-  await load_game_from_path(path, title_of('example:' + name));
+  await games.load_path(path, games.title_of('example:' + name));
   lock_level_generation();
   select_tab(4);
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1089,24 +796,20 @@ const EXAMPLES = [...example_games.querySelectorAll('option')].map((o) => ({ nam
 
 const grader = new GraderTab({
   solver, editors,
-  current: () => current,
+  current: games.current,
   game: () => editors.game(),
   examples: () => EXAMPLES,
   busy: () => !state.idle,
   stop: stop_game_if_playing,
   open_game: async (game, origin, title) => {
     await stop_game_if_playing();
-    forget_link();
-    await open_game(game, origin, title);
+    games.forget_link();
+    await games.open(game, origin, title);
     lock_level_generation();
   },
   revert: async () => {
-    if (!current) return;
-    await stop_game_if_playing();
-    drop_pending_work();
-    versions_tab.auto_snapshot('revert');
-    work.forget(current.origin);
-    await open_game(current.original, current.origin, current.title);
+    if (!games.current()) return;
+    await games.back_to_original();
     lock_level_generation();
     grader.render_game_line();
   },
@@ -1114,7 +817,7 @@ const grader = new GraderTab({
   go_to: (field, line) => editors.go_to(field, { line, col: 1 }),
   board_facts: board.facts,
   board_caption: () => board.caption(level_seed),
-  download: save,
+  download: download_file,
   forget_work: (origin) => {
     work.forget(origin);
     versions.forget(origin);
@@ -1156,8 +859,13 @@ async function start_grading_tutorial() {
 const actions = {
   ...grader.actions(),
   do_generate, clear_level, reset_level, do_play, do_pause, do_step, do_stop,
-  lock_level_generation, unlock_level_generation, lock_rules, unlock_rules, update_interface: show_edited_level, load_game, download_game,
-  share_game, revert_to_original, forget_saved_work, reset_everything,
+  lock_level_generation, unlock_level_generation, lock_rules, unlock_rules, update_interface: show_edited_level,
+  load_game: games.load_chosen,
+  download_game: games.download,
+  share_game: games.share,
+  revert_to_original: games.revert_to_original,
+  forget_saved_work: games.forget_all,
+  reset_everything: games.reset_everything,
   run_test: strategy_test.run,
   cancel_test: strategy_test.cancel,
   load_test_level: strategy_test.load_chosen,
@@ -1237,7 +945,7 @@ document.querySelectorAll('[data-action]').forEach((elem) => {
   elem.addEventListener('click', () => action());
 });
 speed_selector.addEventListener('change', select_speed);
-$('file-input').addEventListener('change', load_game_from_file);
+$('file-input').addEventListener('change', games.load_file);
 $('folder-input').addEventListener('change', folders.load);
 document.querySelectorAll('input[name="tabs"]').forEach((tab) => tab.addEventListener('change', () => {
   hide_tutorial_invite();
@@ -1352,12 +1060,12 @@ async function start() {
   set_engine_status('Loading clingo..');
   let link_error = null;
   const option = [...example_games.options].find((o) => o.value === path);
-  const loading = load_game_from_link()
+  const loading = games.load_link()
     .catch((e) => {
       link_error = 'The link could not be read: ' + e.message;
       return false;
     })
-    .then((from_link) => from_link || load_game_from_path(path, option ? option.textContent : null))
+    .then((from_link) => from_link || games.load_path(path, option ? option.textContent : null))
     .catch((e) => {
       load_status.innerText = 'Loading failed: ' + e.message;
     });
@@ -1391,7 +1099,7 @@ start();
 window.addEventListener('hashchange', async () => {
   await stop_game_if_playing();
   try {
-    if (await load_game_from_link()) lock_level_generation();
+    if (await games.load_link()) lock_level_generation();
   } catch (e) {
     load_status.innerText = 'The link could not be read: ' + e.message;
   }

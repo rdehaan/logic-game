@@ -41,8 +41,9 @@ shows how long clingo took for each program in each step.
 | `favicon.svg` | The icon of the page: the player and the flag (Font Awesome icons, CC BY 4.0) |
 | `docs/instructions.html`, `docs/internals.html`, `docs/modals.html` | The texts of the Instructions and Internals tabs, and the info pop-ups (loaded into the page) |
 | `css/main.css`, `css/visual.css` | The look of the page, and of the board |
-| `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the options do, loading and saving games, and wiring up the other modules |
+| `js/main.js` | The page: the buttons and the lock of the game rules, playing a game step by step, what the options do, and wiring up the other modules |
 | `js/board.js` | The board and the timeline under it: looking back at every time of the last game, and why the player made no move |
+| `js/games.js` | The game being edited: saving the changes in the browser, and opening another game (an example, a file, a share link, saved work) |
 | `js/debug-tab.js` | The Debug tab: what went into and came out of each program, step by step |
 | `js/strategy-test.js` | *Test your strategy*: playing many random levels, and opening one of them again |
 | `js/options.js` | The options: reading them (from the browser and the URL), keeping them, and their checkboxes |
