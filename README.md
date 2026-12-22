@@ -425,7 +425,7 @@ The tests (in `test/`, run with Node's built-in test runner) check:
   session), and that nothing is loaded from
   other sites (fonts included).
 
-The tests run on GitHub for every push and pull request (`.github/workflows/test-and-deploy.yml`):
+The tests run on GitHub for every push to `main` and every pull request (`.github/workflows/test-and-deploy.yml`):
 all of them (and `npm run lint`) on Linux, and the tests without a browser also on Windows and
 macOS, each with Node 22, 24 and 26, since teachers run the command-line version on their own
 computers. On a push to `main`, the same workflow then publishes the site to GitHub Pages, but only if the

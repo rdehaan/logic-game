@@ -1,4 +1,5 @@
-# Runs the tests on every push and pull request. On a push to main, the site
+# Runs the tests on every push to main and every pull request (and on any branch
+# by hand: Actions > Test and deploy > Run workflow). On a push to main, the site
 # is published to GitHub Pages afterwards, but only if the tests pass.
 #
 # For this, GitHub Pages must be set to deploy from GitHub Actions:
@@ -7,6 +8,7 @@ name: Test and deploy
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -18,10 +20,17 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the push before it. Runs on main
+# are never stopped: each has a group of its own.
+concurrency:
+  group: test-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # All tests, also those in the browser (Chromium), on Linux
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -44,6 +53,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node: [22, 24, 26]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       # (on Windows, git would otherwise turn the line endings of the files into CRLF)
       - run: git config --global core.autocrlf false
@@ -64,6 +74,7 @@ jobs:
     needs: [test, unit]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       artifact: ${{ steps.name.outputs.artifact }}
     steps:
@@ -89,6 +100,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pages: write
       id-token: write
