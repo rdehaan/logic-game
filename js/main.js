@@ -602,11 +602,16 @@ function drop_pending_work() {
 
 function save_work_now() {
   drop_pending_work();
+  saved_since = true;
   if (current) {
-    work.save(current.origin, editors.game(), current.original, current.title);
+    const game = editors.game();
+    const kept = work.save(current.origin, game, current.original, current.title) || same_game(game, current.original);
     if (folders.linked()) {
-      folders.save(editors.game(), current.title);
+      folders.save(game, current.title);
       show_work_notice(null);
+    } else if (!kept) {
+      show_work_notice('Your changes are not saved: the storage of this browser is full, or blocked. ' +
+        'Download the project file (in the Versions tab) to keep them.', true);
     } else {
       const saved = work.load(current.origin);
       show_work_notice(saved ? `Your own version, saved in this browser ${short_when(saved.saved_at)}.` : null);
@@ -625,6 +630,7 @@ editors.on_change = (key) => {
 window.addEventListener('pagehide', save_pending_work);
 
 let loading_game = false;
+let saved_since = false;      // (whether a change was saved since the game was opened)
 
 // Load a game; if there is saved work for it, load that instead.
 async function open_game(game, origin, title) {
@@ -633,18 +639,16 @@ async function open_game(game, origin, title) {
   game = normalize_game(game);
   current = { origin, title, original: game };
   const saved = work.load(origin);
-  loading_game = true;
+  let shown;
+  saved_since = false;
+  loading_game = true;      // (only while the editors are filled: what is typed after that is saved)
   try {
-    if (saved) {
-      await set_game(saved.game);
-      show_work_notice(`Your own version, saved in this browser${saved.saved_at ? ' ' + short_when(saved.saved_at) : ''}.`);
-    } else {
-      await set_game(game);
-      show_work_notice(null);
-    }
+    shown = set_game(saved ? saved.game : game);
   } finally {
     loading_game = false;
   }
+  await shown;
+  if (!saved_since) show_work_notice(saved ? `Your own version, saved in this browser${saved.saved_at ? ' ' + short_when(saved.saved_at) : ''}.` : null);
   versions_tab.opened();
 }
 
@@ -660,8 +664,9 @@ function short_when(iso) {
   return 'on ' + d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }) + ', ' + time;
 }
 
-function show_work_notice(text) {
+function show_work_notice(text, is_error = false) {
   show_game_title();
+  $('work-notice').classList.toggle('error', is_error);
   if (folders.linked()) {
     $('work-notice-text').textContent = `Linked to the folder ${folders.name()}: changes are saved into its files, and changes to its files are loaded here.`;
     $('work-notice').hidden = false;

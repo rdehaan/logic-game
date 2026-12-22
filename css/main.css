@@ -723,6 +723,10 @@ p.editor-interface {
   color: var(--info);
 }
 
+.work-notice.error {
+  color: var(--error-text);
+}
+
 .work-notice .link-button {
   margin-left: 6px;
 }
