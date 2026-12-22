@@ -65,13 +65,35 @@ jobs:
       - run: npm ci
       - run: npm run test:unit
 
+  # A short test in the engines of the other browsers that students use: the most
+  # important things of the page, and loading a new version of the site. (WebKit is
+  # the engine of Safari.)
+  other-browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:smoke
+        env:
+          TEST_BROWSER: ${{ matrix.browser }}
+
   # The site is put together in a job of its own. The deploy job comes after
   # it, and by then the uploaded artifact is always in the list that
   # deploy-pages asks for. (Uploading and deploying in the same job sometimes
   # failed with "Found 0 artifact(s)", because right after the upload the
   # artifact is not always in that list yet.)
   build:
-    needs: [test, unit]
+    needs: [test, unit, other-browsers]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5

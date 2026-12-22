@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { ROOT } from './helpers.mjs';
 import {
-  devices, browser, base, skip, collect_errors, open_settings, close_settings, open, game_output,
+  CSP_MESSAGE, devices, browser, base, skip, collect_errors, open_settings, close_settings, open, game_output,
   wait_for_verdict, set_program,
 } from './browser-helpers.mjs';
 
@@ -270,7 +270,7 @@ test('the Content-Security-Policy of the page blocks scripts that are not files 
   assert.match(blocked, /^script-src/);
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(() => window.inline_script_ran), undefined);
-  assert.ok(page.errors.length && page.errors.every((e) => /Content Security Policy/.test(e)));
+  assert.ok(page.errors.length && page.errors.every((e) => CSP_MESSAGE.test(e)));
 });
 
 test('accessibility: the tabs and the cells of the board can be used with the keyboard', async (t) => {

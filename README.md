@@ -394,6 +394,7 @@ npm run serve                        # then open http://localhost:8000/ (npm run
 npm test                             # all tests (takes a few minutes)
 npm run test:unit                    # only the tests that do not need a browser
 npm run test:browser                 # only the tests in the browser
+npm run test:smoke                   # only the most important ones, also for other browsers (see below)
 npm run lint                         # ESLint (eslint.config.js): mistakes such as unused variables
 npm run game -- play flag3           # the command-line version (see docs/CLI.md)
 ```
@@ -405,6 +406,12 @@ Without a browser, the tests in `browser-*.test.mjs` are *skipped*, not failed, 
 still passes: look for `# skipped` in the summary. Run `npx playwright install chromium`, or set
 `CHROMIUM_PATH` to the executable of a Chromium that is already installed. On CI (where the
 environment variable `CI` is set) a missing browser is an error instead.
+
+The browser tests run in Chromium. For Firefox, or WebKit (the engine of Safari), install it with
+`npx playwright install firefox webkit`, and set `TEST_BROWSER`, for example
+`TEST_BROWSER=webkit npm run test:smoke`. The smoke test (playing, typing, saving, stopping, sharing,
+and loading a new version of the site) runs in all three on GitHub. Some of the other browser tests
+only pass in Chromium, for example the one for linked folders.
 
 The tests (in `test/`, run with Node's built-in test runner) check:
 - `asp.test.mjs`: the text helpers and the board (no clingo needed);
@@ -444,7 +451,7 @@ The tests (in `test/`, run with Node's built-in test runner) check:
 The tests run on GitHub for every push to `main` and every pull request (`.github/workflows/test-and-deploy.yml`):
 all of them (and `npm run lint`) on Linux, and the tests without a browser also on Windows and
 macOS, each with Node 22, 24 and 26, since teachers run the command-line version on their own
-computers. On a push to `main`, the same workflow then publishes the site to GitHub Pages, but only if the
+computers. The smoke test also runs in Firefox and WebKit. On a push to `main`, the same workflow then publishes the site to GitHub Pages, but only if the
 tests pass (see *Deploying your own copy* below).
 To use a Chromium that is already installed, set `CHROMIUM_PATH` to its executable.
 

@@ -1,18 +1,23 @@
-// Shared by the tests of the page in a real browser (test/browser-*.test.mjs; Chromium,
-// via Playwright): starts the browser and a server for each test file, and
+// Shared by the tests of the page in a real browser (test/browser-*.test.mjs; via
+// Playwright, in Chromium unless TEST_BROWSER says otherwise): starts the browser and a server for each test file, and
 // helpers to use the page.
 //
 // Needs Playwright's Chromium: run "npx playwright install chromium" once.
 // To use another Chromium, set CHROMIUM_PATH to its executable.
+// To test in another browser, set TEST_BROWSER to firefox or webkit (the engine of
+// Safari), after "npx playwright install firefox webkit".
 // The tests are skipped when no browser can be started, except on CI (where
 // the environment variable CI is set): there, that is an error.
 import test from 'node:test';
 import { createServer } from '../tools/serve.mjs';
 
-let chromium = null;
+const NAME = process.env.TEST_BROWSER || 'chromium';
+if (!['chromium', 'firefox', 'webkit'].includes(NAME)) throw new Error(`TEST_BROWSER is chromium, firefox or webkit, not ${NAME}`);
+
+let browser_type = null;
 export let devices = {};
 try {
-  ({ chromium, devices } = await import('playwright'));
+  ({ [NAME]: browser_type, devices } = await import('playwright'));
 } catch {
   // playwright is not installed
 }
@@ -23,10 +28,11 @@ export let base = '';
 export let skip = false;
 
 test.before(async () => {
-  if (!chromium) {
+  if (!browser_type) {
     skip = 'playwright is not installed (npm install)';
   } else try {
-    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    const executablePath = NAME === 'chromium' ? process.env.CHROMIUM_PATH : null;
+    browser = await browser_type.launch(executablePath ? { executablePath } : {});
   } catch (e) {
     skip = 'no browser: ' + e.message.split('\n')[0];
   }
@@ -45,11 +51,13 @@ test.after(async () => {
 
 // Collect the errors that happen in a page into a list: errors in its scripts,
 // and what the Content-Security-Policy of the page blocks (which the browser
-// only reports in the console).
+// only reports in the console; Firefox writes it as Content-Security-Policy).
+export const CSP_MESSAGE = /Content[- ]Security[- ]Policy/;
+
 export function collect_errors(page, errors) {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => {
-    if (/Content Security Policy/.test(m.text())) errors.push(m.text());
+    if (CSP_MESSAGE.test(m.text())) errors.push(m.text());
   });
 }
 
