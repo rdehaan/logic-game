@@ -107,6 +107,24 @@ test('a new version of the site: the page keeps its own version, until the new o
   assert.deepEqual(errors, []);
 });
 
+test('a new version after a single visit, without loading the page again in between', async (t) => {
+  if (skip) {
+    t.skip(skip);
+    return;
+  }
+  const { site, context } = await serve_site(t);
+  const errors = [];
+  site.folder = publish(site.dir, 'one');
+  // (all files of this page came from the server, which lets the browser keep them)
+  const page = await visit(context, site.base, errors);
+  site.folder = publish(site.dir, 'two');
+  await page.evaluate(async () => { await (await navigator.serviceWorker.ready).update(); });
+  await page.click('#update-button');
+  await page.waitForSelector('html[data-js=two] body[data-ready=true]');
+  assert.deepEqual(await version(page), ['two', 'two']);
+  assert.deepEqual(errors, []);
+});
+
 test('a new version is not used while the server still gives some old files', async (t) => {
   if (skip) {
     t.skip(skip);

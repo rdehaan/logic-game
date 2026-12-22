@@ -119,18 +119,28 @@ self.addEventListener('install', (event) => {
 async function right_file(f, earlier) {
   for (const name of earlier) {
     const stored = await (await caches.open(name)).match(f);
-    if (stored && await sha256(stored) === HASHES.files[f]) return stored;
+    const right = stored && await checked(f, stored);
+    if (right) return right;
   }
   for (const cache of ['default', 'reload']) {
     const response = await fetch(f, { cache });
-    if (response.ok && await sha256(response) === HASHES.files[f]) return response;
+    const right = response.ok && await checked(f, response);
+    if (right) return right;
   }
   throw new Error(`${f} is not the file of this version (yet)`);     // (the browser tries again on a next visit)
 }
 
-async function sha256(response) {
-  const hash = await crypto.subtle.digest('SHA-256', await response.clone().arrayBuffer());
-  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+// The response to store for a file, or null if it does not have the right hash.
+// 'no-cache', whatever the server said: the browser has to ask this service worker
+// every time. (Otherwise Safari takes some files from its memory after a new
+// version is in use, as long as the server allows: 10 minutes for GitHub Pages.)
+async function checked(f, response) {
+  const body = await response.arrayBuffer();
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
+  if ([...hash].map((b) => b.toString(16).padStart(2, '0')).join('') !== HASHES.files[f]) return null;
+  return new Response(body, {
+    headers: { 'Content-Type': response.headers.get('Content-Type') || '', 'Cache-Control': 'no-cache' },
+  });
 }
 
 // The player chose to use the new version: the page that asked loads again, and
