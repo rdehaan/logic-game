@@ -33,7 +33,7 @@
     "@fortawesome/fontawesome-free": "7.3.1",
     "ace-builds": "1.45.2",
     "eslint": "9.39.5",
-    "globals": "17.14.0",
+    "globals": "17.15.1",
     "playwright": "1.66.1"
   }
 }
